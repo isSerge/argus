@@ -55,7 +55,8 @@ COPY migrations /app/migrations
 RUN chown -R appuser:appuser /app
 USER appuser
 # Liveness probe: reports unhealthy if the HTTP API server fails to answer /health
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -sf http://127.0.0.1:8080/health || exit 1
+# TODO: starting the HTTP listener before DB migrations (with a boot-phase /health verdict) would let us shrink start-period back down.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD curl -sf http://127.0.0.1:8080/health || exit 1
 
 # Set the entrypoint
 ENTRYPOINT ["/usr/local/bin/argus"]

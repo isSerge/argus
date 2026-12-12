@@ -63,21 +63,21 @@ fn log_flip(
     ok: bool,
     db_status: &'static str,
     ingestor: &str,
-    secs_since_progress: Option<u64>,
+    secs_since_activity: Option<u64>,
 ) {
     match (flag.swap(ok, Ordering::Relaxed), ok) {
         (true, false) => tracing::warn!(
             probe,
             database = db_status,
             ingestor,
-            secs_since_progress,
+            secs_since_activity,
             "Health probe transitioned to unhealthy"
         ),
         (false, true) => tracing::info!(
             probe,
             database = db_status,
             ingestor,
-            secs_since_progress,
+            secs_since_activity,
             "Health probe recovered"
         ),
         _ => {}
@@ -94,7 +94,7 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     let reference = metrics.last_poll_ok_at.max(metrics.last_progress_at).unwrap_or(metrics.start_time);
     let ingestor_ok = reference.elapsed()
         <= Duration::from_secs(state.config.server.health_staleness_threshold_secs);
-    let secs_since_progress = metrics.last_progress_at.map(|t| t.elapsed().as_secs());
+    let age_secs = reference.elapsed().as_secs();
 
     let ingestor = if ingestor_ok { "ok" } else { "stale" };
     let response = probe_response(db_ok, ingestor, "ok", "unhealthy");
@@ -104,7 +104,7 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
         response.0 == StatusCode::OK,
         if db_ok { "ok" } else { "error" },
         ingestor,
-        secs_since_progress,
+        Some(age_secs),
     );
     response
 }

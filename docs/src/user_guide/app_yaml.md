@@ -172,9 +172,9 @@ These settings control the behavior of the client used to communicate with the E
 ```yaml
 rpc_retry_config:
   max_retry: 10
-  backoff_ms: 1000
-  compute_units_per_second: 1000
-  avg_compute_unit_cost: 17
+  backoff_ms: 2000
+  compute_units_per_second: 300
+  avg_compute_unit_cost: 75
 ```
 
 | Parameter | Description |
@@ -182,7 +182,7 @@ rpc_retry_config:
 | `max_retry` | The maximum number of retries for a failing RPC request. |
 | `backoff_ms` | The initial backoff delay in milliseconds for RPC retries. |
 | `compute_units_per_second` | Client-side compute-unit (CU) budget per second, shared by all `rpc_urls`. It only affects retry pacing after errors (e.g. 429s), roughly allowing `compute_units_per_second / avg_compute_unit_cost` requests per second. |
-| `avg_compute_unit_cost` | Average CU cost of a single request (default `17` ≈ `eth_getBlockByNumber` on Alchemy). Raise it for heavy methods so the pacing errs on the safe side. |
+| `avg_compute_unit_cost` | Average CU cost of a single request (default `75` ≈ `eth_getLogs` on Alchemy, free-tier-safe for log/receipt-heavy polling). Raise it further for heavy methods so the pacing errs on the safe side. |
 
 #### Tuning `compute_units_per_second` per provider tier
 

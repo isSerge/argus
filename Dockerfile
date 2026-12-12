@@ -1,6 +1,6 @@
 # ---- Chef ----
-# Toolchain pinned to 1.99, matches rust-toolchain.toml
-FROM rust:1.99-bookworm AS chef
+# Toolchain pinned to 1.99.0, exact match to rust-toolchain.toml
+FROM rust:1.99.0-bookworm AS chef
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \

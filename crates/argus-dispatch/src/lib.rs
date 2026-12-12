@@ -159,7 +159,9 @@ impl ActionDispatcher {
                     )?))
                 }
 
-                #[allow(unreachable_patterns)]
+                // With all broker features the match above is exhaustive, so a new
+                // `ActionTypeConfig` variant fails `--all-features` builds.
+                #[cfg(not(all(feature = "kafka", feature = "rabbitmq", feature = "nats")))]
                 _ => {
                     return Err(ActionDispatcherError::ConfigError(format!(
                         "Action '{}' uses a type that is not compiled into this build (feature \

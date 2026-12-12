@@ -14,11 +14,18 @@ pub struct DockerComposeGuard {
 
 impl DockerComposeGuard {
     pub fn new(file: &str) -> Self {
+        // Compose files live under the workspace root's `examples/`; resolve
+        // them against this crate's manifest dir (`crates/argus-dispatch`) so
+        // the paths work regardless of where the test binary is invoked from.
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(file)
+            .to_string_lossy()
+            .into_owned();
         // Derive a project name that is unique per process and compose file so
         // that parallel test binaries never share the same compose project.
         let slug = file.replace(['/', '\\', '.'], "-");
         let project = format!("argus-test-{}-{}", std::process::id(), slug);
-        let guard = Self { file: file.to_string(), project };
+        let guard = Self { file, project };
         guard.up();
         guard
     }

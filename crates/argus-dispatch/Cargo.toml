@@ -33,4 +33,5 @@ url.workspace = true
 alloy.workspace = true
 argus-core = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-stream.workspace = true
 serde_json.workspace = true

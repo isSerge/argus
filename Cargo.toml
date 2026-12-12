@@ -71,10 +71,16 @@ name = "argus"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+kafka = ["argus-dispatch/kafka"]
+rabbitmq = ["argus-dispatch/rabbitmq"]
+nats = ["argus-dispatch/nats"]
+
 [dependencies]
 alloy.workspace = true
 argus-core.workspace = true
-argus-dispatch = { workspace = true, features = ["kafka", "rabbitmq", "nats"] }
+argus-dispatch.workspace = true
 argus-providers.workspace = true
 argus-store.workspace = true
 argus-engine.workspace = true
@@ -83,7 +89,6 @@ argus-abi.workspace = true
 argus-monitor.workspace = true
 argus-rhai.workspace = true
 arc-swap.workspace = true
-async-nats.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 bitflags.workspace = true
@@ -94,13 +99,11 @@ config.workspace = true
 dashmap.workspace = true
 futures.workspace = true
 hex.workspace = true
-lapin.workspace = true
 minijinja.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 omnihook.workspace = true
 rayon.workspace = true
-rdkafka.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 reqwest-middleware.workspace = true

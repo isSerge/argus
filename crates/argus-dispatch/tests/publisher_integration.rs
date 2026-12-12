@@ -1,37 +1,50 @@
-//! Integration tests for event publishers (Kafka, RabbitMQ).
+//! Integration tests for the Kafka/RabbitMQ/NATS event publishers.
 //!
-//! These tests are ignored by default and should only be run in a CI
-//! environment with Docker available. They use the docker-compose files from
-//! the examples to spin up the necessary services.
-//!
-//! To run these tests locally:
-//! `cargo test -- --ignored`
+//! All tests are `#[ignore]`d by default: they need Docker to spin up the
+//! brokers via the examples' compose files. Run with
+//! `cargo test -p argus-dispatch --all-features -- --ignored`.
 
-mod docker_compose_guard;
+#![cfg(any(feature = "kafka", feature = "rabbitmq", feature = "nats"))]
+
+mod common;
+
 use std::time::Duration;
 
 use alloy::primitives::TxHash;
-use argus_core::models::{
-    action::{KafkaConfig, NatsConfig, RabbitMqConfig},
-    monitor_match::MonitorMatch,
-};
-use argus_dispatch::{
-    ActionPayload,
-    publisher::{EventPublisher, KafkaEventPublisher, NatsEventPublisher, RabbitMqEventPublisher},
-};
+use argus_core::models::monitor_match::MonitorMatch;
+use argus_dispatch::{ActionPayload, publisher::EventPublisher};
+use tokio::time::timeout;
+
+use common::DockerComposeGuard;
+
+#[cfg(feature = "kafka")]
+use argus_core::models::action::KafkaConfig;
+#[cfg(feature = "kafka")]
+use argus_dispatch::publisher::KafkaEventPublisher;
+#[cfg(feature = "kafka")]
 use rdkafka::{
     ClientConfig, Message,
     consumer::{Consumer, StreamConsumer},
 };
-use tokio::time::timeout;
+#[cfg(feature = "rabbitmq")]
+use argus_core::models::action::RabbitMqConfig;
+#[cfg(feature = "rabbitmq")]
+use argus_dispatch::publisher::RabbitMqEventPublisher;
+#[cfg(feature = "nats")]
+use argus_core::models::action::NatsConfig;
+#[cfg(feature = "nats")]
+use argus_dispatch::publisher::NatsEventPublisher;
+#[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use tokio_stream::StreamExt;
 
-use crate::docker_compose_guard::DockerComposeGuard;
-
-const KAFKA_DOCKER_COMPOSE: &str = "examples/10_action_with_kafka_publisher/docker-compose.yml";
+#[cfg(feature = "kafka")]
+const KAFKA_DOCKER_COMPOSE: &str =
+    "../../examples/10_action_with_kafka_publisher/docker-compose.yml";
+#[cfg(feature = "rabbitmq")]
 const RABBITMQ_DOCKER_COMPOSE: &str =
-    "examples/11_action_with_rabbitmq_publisher/docker-compose.yml";
-const NATS_DOCKER_COMPOSE: &str = "examples/12_action_with_nats_publisher/docker-compose.yml";
+    "../../examples/11_action_with_rabbitmq_publisher/docker-compose.yml";
+#[cfg(feature = "nats")]
+const NATS_DOCKER_COMPOSE: &str = "../../examples/12_action_with_nats_publisher/docker-compose.yml";
 
 fn create_test_payload() -> ActionPayload {
     let monitor_match = MonitorMatch::builder(
@@ -47,6 +60,7 @@ fn create_test_payload() -> ActionPayload {
     ActionPayload::Single(monitor_match)
 }
 
+#[cfg(feature = "kafka")]
 #[tokio::test]
 #[ignore]
 async fn test_kafka_publisher_integration() {
@@ -66,7 +80,6 @@ async fn test_kafka_publisher_integration() {
 
     publisher.publish(&kafka_config.topic, &key, serialized_payload.as_bytes()).await.unwrap();
 
-    // Verify the message was sent
     let consumer: StreamConsumer = ClientConfig::new()
         .set("bootstrap.servers", &kafka_config.brokers)
         .set("group.id", "argus-integration-test-group")
@@ -85,6 +98,7 @@ async fn test_kafka_publisher_integration() {
     assert_eq!(received_payload, serialized_payload.as_bytes());
 }
 
+#[cfg(feature = "rabbitmq")]
 #[tokio::test]
 #[ignore]
 async fn test_rabbitmq_publisher_integration() {
@@ -99,7 +113,6 @@ async fn test_rabbitmq_publisher_integration() {
 
     let publisher = RabbitMqEventPublisher::from_config(&rabbitmq_config).await.unwrap();
 
-    // Setup a queue to consume the message
     let conn =
         lapin::Connection::connect(&rabbitmq_config.uri, lapin::ConnectionProperties::default())
             .await
@@ -138,7 +151,6 @@ async fn test_rabbitmq_publisher_integration() {
         .await
         .unwrap();
 
-    // Verify the message was sent
     let mut consumer = channel
         .basic_consume(
             queue_name,
@@ -156,6 +168,7 @@ async fn test_rabbitmq_publisher_integration() {
     assert_eq!(delivery.data, serialized_payload.as_bytes());
 }
 
+#[cfg(feature = "nats")]
 #[tokio::test]
 #[ignore]
 async fn test_nats_publisher_integration() {
@@ -169,7 +182,6 @@ async fn test_nats_publisher_integration() {
 
     let publisher = NatsEventPublisher::from_config(&nats_config).await.unwrap();
 
-    // Setup a subscriber to consume the message
     let client = async_nats::connect(&nats_config.urls).await.unwrap();
     let mut subscriber = client.subscribe(nats_config.subject.clone()).await.unwrap();
 
@@ -180,7 +192,6 @@ async fn test_nats_publisher_integration() {
     publisher.publish(&nats_config.subject, &key, serialized_payload.as_bytes()).await.unwrap();
     publisher.flush().await.unwrap();
 
-    // Verify the message was sent
     let message_result = timeout(Duration::from_secs(10), subscriber.next()).await;
     assert!(message_result.is_ok(), "Timed out waiting for message from NATS");
 

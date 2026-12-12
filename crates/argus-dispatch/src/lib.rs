@@ -152,11 +152,11 @@ impl ActionDispatcher {
                     // This unwrap is safe because we've already filtered non-webhook types
                     let components = config.config.as_webhook_components().unwrap();
                     let http_client = client_pool.get_or_create(&components.retry_policy).await?;
-                    ActionType::Webhook(WebhookAction::try_new(
+                    ActionType::Webhook(Box::new(WebhookAction::try_new(
                         components,
                         http_client,
                         template_service.clone(),
-                    )?)
+                    )?))
                 }
 
                 #[allow(unreachable_patterns)]

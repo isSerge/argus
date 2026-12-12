@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use argus_core::models::monitor_match::MonitorMatch;
 use argus_core::test_utils::ActionBuilder;
-use argus_dispatch::{ActionDispatcher, ActionPayload, http_client::HttpClientPool};
+use argus_dispatch::{
+    ActionDispatcher, ActionPayload, error::ActionDispatcherError, http_client::HttpClientPool,
+};
 use serde_json::json;
 
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
@@ -20,8 +22,6 @@ use common::NATS_DOCKER_COMPOSE;
 #[cfg(feature = "rabbitmq")]
 use common::RABBITMQ_DOCKER_COMPOSE;
 
-#[cfg(any(feature = "rabbitmq", feature = "nats"))]
-use argus_dispatch::error::ActionDispatcherError;
 #[cfg(feature = "rabbitmq")]
 use lapin::{
     Connection, ConnectionProperties, ExchangeKind,
@@ -86,7 +86,7 @@ async fn test_kafka_action_success() {
 #[cfg(feature = "kafka")]
 #[tokio::test]
 async fn test_kafka_action_failure() {
-    // Nothing listens on port 1, so the publisher's connection fails immediately.
+    // Nothing listens on port 1; `FutureProducer::send` fails at execute time.
     let kafka_action =
         ActionBuilder::new("test_kafka_failure").kafka_config("127.0.0.1:1", "test-topic").build();
 
@@ -108,7 +108,7 @@ async fn test_kafka_action_failure() {
     let payload = ActionPayload::Single(monitor_match.clone());
     let result = action_dispatcher.execute(payload).await;
 
-    assert!(result.is_err());
+    assert!(matches!(result, Err(ActionDispatcherError::Publisher(_))));
 }
 
 // Needs a real RabbitMQ instance, hence the `#[ignore]`.

@@ -98,7 +98,7 @@ This error occurs when:
 
 -   **`GET /ready`**
 
-    Reports whether the service is ready to process blocks: unlike `GET /health`, which watches poll-loop liveness, the ingestor must have made recent block-indexing progress. Before the first block is processed the ingestor reports `starting`; after it goes too long without progress it reports `stale`.
+    Reports whether the service is ready to process blocks: unlike `GET /health`, which watches poll-loop liveness, the ingestor must have made recent block-indexing progress. Progress is measured send-side: a block counts as progress when the ingestor forwards it to the processing pipeline, slightly ahead of its durable commit in the database. Before the first block is processed the ingestor reports `starting`; after it goes too long without progress it reports `stale`.
 
     **Success Response (`200 OK`)**
     ```json

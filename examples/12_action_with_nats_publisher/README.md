@@ -33,13 +33,13 @@ This will start a NATS server in detached mode, with the client protocol listeni
 To test this monitor against historical blocks, use the `dry-run` command:
 
 ```bash
-cargo run --release -- dry-run --from 23159290 --to 23159291 --config-dir examples/12_action_with_nats_publisher/
+cargo run --release --features nats -- dry-run --from 23159290 --to 23159291 --config-dir examples/12_action_with_nats_publisher/
 ```
 
 Run with `debug` logs:
 
 ```bash
-RUST_LOG=debug cargo run --release -- dry-run --from 23159290 --to 23159291 --config-dir examples/12_action_with_nats_publisher/
+RUST_LOG=debug cargo run --release --features nats -- dry-run --from 23159290 --to 23159291 --config-dir examples/12_action_with_nats_publisher/
 ```
 
 #### 3. Verify the Output in NATS

@@ -23,7 +23,7 @@ for example_dir in $(find "$EXAMPLES_DIR" -mindepth 1 -maxdepth 1 -type d -name 
     fi
 
     # Extract the full dry-run command from the README.md
-    command=$(grep -o 'cargo run --release -- dry-run .*' "$readme_path" | head -n 1)
+    command=$(grep -o 'cargo run --release\( --features [^ ]*\)\? -- dry-run .*' "$readme_path" | head -n 1)
 
     if [ -z "$command" ]; then
         echo "WARNING: Could not find dry-run command in $readme_path. Skipping."

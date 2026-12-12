@@ -4,7 +4,6 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'tests/action_dispatcher.rs'
       - 'crates/argus-dispatch/**'
       - 'examples/10_action_with_kafka_publisher/**'
       - 'examples/11_action_with_rabbitmq_publisher/**'
@@ -13,7 +12,6 @@ on:
   push:
     branches: [main]
     paths:
-      - 'tests/action_dispatcher.rs'
       - 'crates/argus-dispatch/**'
       - 'examples/10_action_with_kafka_publisher/**'
       - 'examples/11_action_with_rabbitmq_publisher/**'

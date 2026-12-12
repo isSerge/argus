@@ -974,6 +974,7 @@ dependencies = [
  "futures",
  "lapin",
  "minijinja",
+ "mockito",
  "omnihook",
  "rdkafka",
  "reqwest 0.12.22",

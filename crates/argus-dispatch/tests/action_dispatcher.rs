@@ -1,19 +1,24 @@
-//! Broker-delivery tests for ActionDispatcher; docker-backed cases stay
-//! `#[ignore]`d so plain `cargo test` never needs external services.
-
-#![cfg(any(feature = "kafka", feature = "rabbitmq", feature = "nats"))]
-
-#[cfg(any(feature = "rabbitmq", feature = "nats"))]
-mod common;
+//! ActionDispatcher integration tests; the webhook/stdout cases run on any
+//! feature set, while broker-delivery cases need their cargo feature and the
+//! docker-backed ones stay `#[ignore]`d so plain `cargo test` never needs
+//! external services.
 
 use std::sync::Arc;
 
+use argus_core::config::HttpRetryConfig;
+use argus_core::models::NotificationMessage;
+use argus_core::models::action::{ActionConfig, ActionTypeConfig, DiscordConfig};
 use argus_core::models::monitor_match::MonitorMatch;
-use argus_core::test_utils::ActionBuilder;
-use argus_dispatch::{
-    ActionDispatcher, ActionPayload, error::ActionDispatcherError, http_client::HttpClientPool,
-};
+use argus_core::test_utils::{ActionBuilder, create_test_monitor_match};
+use argus_dispatch::{ActionDispatcher, ActionPayload, http_client::HttpClientPool};
 use serde_json::json;
+use url::Url;
+
+#[cfg(any(feature = "kafka", feature = "rabbitmq", feature = "nats"))]
+use argus_dispatch::error::ActionDispatcherError;
+
+#[cfg(any(feature = "rabbitmq", feature = "nats"))]
+mod common;
 
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use common::DockerComposeGuard;
@@ -302,4 +307,186 @@ async fn test_nats_action_failure() {
 
     assert!(result.is_err());
     assert!(matches!(result.err().unwrap(), ActionDispatcherError::ConfigError(_)));
+}
+
+#[tokio::test]
+async fn test_webhook_action_success() {
+    let mut server = mockito::Server::new_async().await;
+
+    let mock_discord_action = ActionConfig {
+        id: None,
+        name: "test_discord".to_string(),
+        config: ActionTypeConfig::Discord(DiscordConfig {
+            discord_url: Url::parse(&server.url()).unwrap(),
+            message: NotificationMessage {
+                title: "Test Title".to_string(),
+                body: "Monitor {{ monitor_id }} matched on block {{ block_number }} with tx value \
+                       {{ tx.value }}"
+                    .to_string(),
+            },
+            retry_policy: Default::default(),
+        }),
+        policy: None,
+    };
+
+    let mock = server
+        .mock("POST", "/")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"content":"*Test Title*\n\nMonitor 1 matched on block 123 with tx value 100"}"#,
+        )
+        .create_async()
+        .await;
+
+    let http_client_pool = Arc::new(HttpClientPool::default());
+    let actions =
+        Arc::new(vec![mock_discord_action].into_iter().map(|n| (n.name.clone(), n)).collect());
+    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+
+    let monitor_match = create_test_monitor_match("Test Monitor", "test_discord");
+
+    let payload = ActionPayload::Single(monitor_match.clone());
+    let result = action_dispatcher.execute(payload).await;
+
+    assert!(result.is_ok());
+    mock.assert();
+}
+
+#[tokio::test]
+async fn test_stdout_action_success() {
+    let stdout_action = ActionBuilder::new("test_stdout").stdout_config(None).build();
+
+    let http_client_pool = Arc::new(HttpClientPool::default());
+    let actions = Arc::new(vec![stdout_action].into_iter().map(|n| (n.name.clone(), n)).collect());
+    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+
+    let monitor_match = create_test_monitor_match("Test Monitor", "test_stdout");
+
+    let payload = ActionPayload::Single(monitor_match.clone());
+    let result = action_dispatcher.execute(payload).await;
+
+    assert!(result.is_ok(), "Stdout action should succeed, got error: {:?}", result.err());
+}
+
+#[tokio::test]
+async fn test_failure_with_retryable_error() {
+    let mut server = mockito::Server::new_async().await;
+
+    let retry_policy = HttpRetryConfig { max_retry: 2, ..Default::default() };
+
+    let mock_discord_action = ActionBuilder::new("test_discord_retry")
+        .discord_config(&server.url())
+        .retry_policy(retry_policy.clone())
+        .build();
+
+    // 503 exhausts max_retry: 2, so the call fails despite each attempt being
+    // retry-class.
+    let mock = server
+        .mock("POST", "/")
+        .with_status(503)
+        .with_body("Service Unavailable")
+        .expect(3)
+        .create_async()
+        .await;
+
+    let http_client_pool = Arc::new(HttpClientPool::default());
+    let actions =
+        Arc::new(vec![mock_discord_action].into_iter().map(|n| (n.name.clone(), n)).collect());
+    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+
+    let monitor_match = MonitorMatch::builder(
+        2,
+        "Test Monitor".to_string(),
+        "test_discord_retry".to_string(),
+        456,
+        Default::default(),
+    )
+    .transaction_match(json!({}))
+    .decoded_call(None)
+    .build();
+
+    let payload = ActionPayload::Single(monitor_match.clone());
+    let result = action_dispatcher.execute(payload).await;
+
+    // `max_retry` counts retries after the initial attempt: 2 retries + 1 initial
+    // = the 3 calls `.expect(3)` demands.
+    assert!(result.is_err());
+    mock.assert();
+}
+
+#[tokio::test]
+async fn test_failure_with_non_retryable_error() {
+    let mut server = mockito::Server::new_async().await;
+
+    let retry_policy = HttpRetryConfig { max_retry: 3, ..Default::default() };
+
+    let mock_discord_action = ActionBuilder::new("test_discord_no_retry")
+        .discord_config(&server.url())
+        .retry_policy(retry_policy.clone())
+        .build();
+
+    let mock = server
+        .mock("POST", "/")
+        .with_status(400)
+        .with_body("Bad Request")
+        .expect(1) // Non-retryable errors bypass retry logic entirely
+        .create_async()
+        .await;
+
+    let http_client_pool = Arc::new(HttpClientPool::default());
+    let actions =
+        Arc::new(vec![mock_discord_action].into_iter().map(|n| (n.name.clone(), n)).collect());
+    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+
+    let monitor_match = MonitorMatch::builder(
+        3,
+        "Test Monitor".to_string(),
+        "test_discord_no_retry".to_string(),
+        789,
+        Default::default(),
+    )
+    .transaction_match(json!({}))
+    .decoded_call(None)
+    .build();
+
+    let payload = ActionPayload::Single(monitor_match.clone());
+    let result = action_dispatcher.execute(payload).await;
+
+    assert!(result.is_err());
+    mock.assert();
+}
+
+#[tokio::test]
+async fn test_failure_with_invalid_url() {
+    // Port 1 is reserved, guaranteeing connection refusal without a mock server.
+    let mock_discord_action = ActionBuilder::new("test_invalid_url")
+        .discord_config("http://127.0.0.1:1")
+        .retry_policy(HttpRetryConfig {
+            max_retry: 0,
+            initial_backoff_ms: std::time::Duration::from_millis(1),
+            ..Default::default()
+        })
+        .build();
+
+    let http_client_pool = Arc::new(HttpClientPool::default());
+    let actions =
+        Arc::new(vec![mock_discord_action].into_iter().map(|t| (t.name.clone(), t)).collect());
+    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+
+    let monitor_match = MonitorMatch::builder(
+        4,
+        "Test Monitor".to_string(),
+        "test_invalid_url".to_string(),
+        101,
+        Default::default(),
+    )
+    .transaction_match(json!({}))
+    .decoded_call(None)
+    .build();
+
+    let payload = ActionPayload::Single(monitor_match.clone());
+    let result = action_dispatcher.execute(payload).await;
+
+    assert!(result.is_err());
 }

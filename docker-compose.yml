@@ -10,7 +10,7 @@ services:
 
     # Liveness probe: reports unhealthy if the HTTP API server fails to answer /health
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8080/health"]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:${ARGUS_HEALTHCHECK_PORT:-8080}/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

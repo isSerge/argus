@@ -480,9 +480,6 @@ abi_config_path: abis/
 
         config.server.health_staleness_threshold_secs = 0;
         let err = config.validate().unwrap_err().to_string();
-        assert!(
-            err.contains("health_staleness_threshold_secs"),
-            "unexpected error: {err}"
-        );
+        assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
     }
 }

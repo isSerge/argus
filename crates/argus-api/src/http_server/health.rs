@@ -23,10 +23,7 @@ use super::ApiState;
 const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn check_db(state: &ApiState) -> bool {
-    matches!(
-        tokio::time::timeout(DB_PROBE_TIMEOUT, state.repo.health_check()).await,
-        Ok(Ok(()))
-    )
+    matches!(tokio::time::timeout(DB_PROBE_TIMEOUT, state.repo.health_check()).await, Ok(Ok(())))
 }
 
 /// Builds one probe verdict: 200/`ok_status` only when the database is up and

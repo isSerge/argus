@@ -268,6 +268,7 @@ mod tests {
         mock_state_repo: MockAppRepository,
         mock_data_source: MockDataSource,
         mock_filtering_engine: MockFilteringEngine,
+        app_metrics: AppMetrics,
     }
 
     impl TestHarness {
@@ -284,6 +285,7 @@ mod tests {
                 mock_state_repo: MockAppRepository::new(),
                 mock_data_source: MockDataSource::new(),
                 mock_filtering_engine: MockFilteringEngine::new(),
+                app_metrics: AppMetrics::default(),
             }
         }
 
@@ -295,7 +297,7 @@ mod tests {
             BlockIngestor::new(
                 self.config,
                 Arc::new(self.mock_state_repo),
-                AppMetrics::default(),
+                self.app_metrics.clone(),
                 Arc::new(self.mock_data_source),
                 Arc::new(self.mock_filtering_engine),
                 tx,
@@ -465,6 +467,7 @@ mod tests {
 
         let (tx, rx) = mpsc::channel(64);
         let collector = spawn_collector(rx);
+        let app_metrics = harness.app_metrics.clone();
         let ingestor = harness.build(tx, CancellationToken::new());
 
         ingestor.ingest_blocks().await.unwrap();
@@ -473,6 +476,51 @@ mod tests {
         let nums = collector.await.unwrap();
         assert_eq!(nums, (101..=109).collect::<Vec<_>>());
         assert_eq!(*fetched.lock().unwrap(), nums);
+
+        let metrics = app_metrics.metrics.read().await;
+        assert!(metrics.last_progress_at.is_some());
+        assert_eq!(metrics.latest_processed_block, 109);
+    }
+
+    #[tokio::test]
+    async fn test_ingestor_run_loop_marks_poll_ok_when_caught_up_without_progress() {
+        // One run() cycle over a caught-up chain stamps poll-loop liveness
+        // (last_poll_ok_at) while sending no blocks, so last_progress_at stays None.
+        let mut harness = TestHarness::new();
+
+        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(121)));
+        harness.mock_data_source.expect_get_current_block_number().returning(|| Ok(122));
+        harness.mock_data_source.expect_fetch_block_only().times(0);
+        harness.mock_data_source.expect_fetch_logs_for_range().times(0);
+
+        let (tx, _rx) = mpsc::channel(10);
+        let token = CancellationToken::new();
+        let app_metrics = harness.app_metrics.clone();
+        let ingestor = harness.build(tx, token.clone());
+
+        let handle = tokio::spawn(ingestor.run());
+
+        // Wait for the first cycle to complete: run() stamps last_poll_ok_at on Ok.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while app_metrics.metrics.read().await.last_poll_ok_at.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "run() did not complete a poll cycle within the deadline"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        token.cancel();
+        match tokio::time::timeout(std::time::Duration::from_secs(1), handle).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("Ingestor task panicked: {:?}", e),
+            Err(_) => panic!("Ingestor task did not shut down within the timeout"),
+        }
+
+        let metrics = app_metrics.metrics.read().await;
+        assert!(metrics.last_poll_ok_at.is_some());
+        assert!(metrics.last_progress_at.is_none());
     }
 
     #[tokio::test]

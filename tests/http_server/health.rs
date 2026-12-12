@@ -39,6 +39,50 @@ async fn health_endpoint_unhealthy_when_ingestor_stale() {
 }
 
 #[tokio::test]
+async fn health_endpoint_unhealthy_when_startup_grace_expires() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
+    server.app_metrics.metrics.write().await.start_time =
+        tokio::time::Instant::now() - threshold - Duration::from_secs(10);
+
+    let resp = server.get("/health").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "unhealthy");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "stale");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn health_endpoint_recovers_from_stale_to_ok() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
+    server.app_metrics.metrics.write().await.last_poll_ok_at =
+        Some(tokio::time::Instant::now() - threshold - Duration::from_secs(10));
+
+    let stale = server.get("/health").await;
+    assert_eq!(stale.status(), 503);
+    let stale_body: serde_json::Value = stale.json().await.expect("Failed to parse JSON");
+    assert_eq!(stale_body["status"], "unhealthy");
+    assert_eq!(stale_body["checks"]["ingestor"], "stale");
+
+    server.app_metrics.metrics.write().await.last_poll_ok_at = Some(tokio::time::Instant::now());
+
+    let ok = server.get("/health").await;
+    assert_eq!(ok.status(), 200);
+    let ok_body: serde_json::Value = ok.json().await.expect("Failed to parse JSON");
+    assert_eq!(ok_body["status"], "ok");
+    assert_eq!(ok_body["checks"]["ingestor"], "ok");
+
+    server.cleanup();
+}
+
+#[tokio::test]
 async fn health_ok_while_ready_stale_when_poll_loop_fresh() {
     let repo = create_test_repo().await;
     let server = TestServer::new(repo).await;

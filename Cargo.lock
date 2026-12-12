@@ -933,7 +933,6 @@ version = "0.1.0"
 dependencies = [
  "argus-abi",
  "argus-core",
- "argus-engine",
  "argus-monitor",
  "axum",
  "serde",
@@ -1035,7 +1034,6 @@ dependencies = [
  "argus-core",
  "argus-dispatch",
  "argus-rhai",
- "argus-store",
  "bitflags 2.9.4",
  "serde",
  "serde_json",

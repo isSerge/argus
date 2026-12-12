@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 argus-core.workspace = true
-argus-engine.workspace = true
 argus-abi.workspace = true
 argus-monitor.workspace = true
 axum.workspace = true

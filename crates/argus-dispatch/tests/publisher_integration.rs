@@ -16,6 +16,12 @@ use argus_dispatch::{ActionPayload, publisher::EventPublisher};
 use tokio::time::timeout;
 
 use common::DockerComposeGuard;
+#[cfg(feature = "kafka")]
+use common::KAFKA_DOCKER_COMPOSE;
+#[cfg(feature = "rabbitmq")]
+use common::RABBITMQ_DOCKER_COMPOSE;
+#[cfg(feature = "nats")]
+use common::NATS_DOCKER_COMPOSE;
 
 #[cfg(feature = "kafka")]
 use argus_core::models::action::KafkaConfig;
@@ -36,15 +42,6 @@ use rdkafka::{
 };
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use tokio_stream::StreamExt;
-
-#[cfg(feature = "kafka")]
-const KAFKA_DOCKER_COMPOSE: &str =
-    "../../examples/10_action_with_kafka_publisher/docker-compose.yml";
-#[cfg(feature = "rabbitmq")]
-const RABBITMQ_DOCKER_COMPOSE: &str =
-    "../../examples/11_action_with_rabbitmq_publisher/docker-compose.yml";
-#[cfg(feature = "nats")]
-const NATS_DOCKER_COMPOSE: &str = "../../examples/12_action_with_nats_publisher/docker-compose.yml";
 
 fn create_test_payload() -> ActionPayload {
     let monitor_match = MonitorMatch::builder(

@@ -15,6 +15,10 @@ use serde_json::json;
 
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use common::DockerComposeGuard;
+#[cfg(feature = "rabbitmq")]
+use common::RABBITMQ_DOCKER_COMPOSE;
+#[cfg(feature = "nats")]
+use common::NATS_DOCKER_COMPOSE;
 
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use argus_dispatch::error::ActionDispatcherError;
@@ -28,12 +32,6 @@ use lapin::{
 use rdkafka::consumer::Consumer;
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use tokio_stream::StreamExt;
-
-#[cfg(feature = "rabbitmq")]
-const RABBITMQ_DOCKER_COMPOSE: &str =
-    "../../examples/11_action_with_rabbitmq_publisher/docker-compose.yml";
-#[cfg(feature = "nats")]
-const NATS_DOCKER_COMPOSE: &str = "../../examples/12_action_with_nats_publisher/docker-compose.yml";
 
 #[cfg(feature = "kafka")]
 #[tokio::test]

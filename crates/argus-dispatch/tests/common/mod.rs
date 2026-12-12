@@ -7,6 +7,38 @@
 
 use std::process::Command;
 
+#[cfg(feature = "kafka")]
+#[allow(dead_code)]
+pub const KAFKA_DOCKER_COMPOSE: &str =
+    "../../examples/10_action_with_kafka_publisher/docker-compose.yml";
+#[cfg(feature = "rabbitmq")]
+#[allow(dead_code)]
+pub const RABBITMQ_DOCKER_COMPOSE: &str =
+    "../../examples/11_action_with_rabbitmq_publisher/docker-compose.yml";
+#[cfg(feature = "nats")]
+#[allow(dead_code)]
+pub const NATS_DOCKER_COMPOSE: &str =
+    "../../examples/12_action_with_nats_publisher/docker-compose.yml";
+
+/// Docker compose rejects `-p` names outside `[a-z0-9_-]+`; derive the slug
+/// from the *relative* path, since the absolute one may contain uppercase
+/// segments or spaces (e.g. `/Users/…/Documents`). The pid keeps concurrent
+/// test binaries from sharing a compose project.
+fn project_name(file: &str) -> String {
+    let slug = file
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    format!("argus-test-{}-{}", std::process::id(), slug)
+}
+
 pub struct DockerComposeGuard {
     file: String,
     project: String,
@@ -14,6 +46,7 @@ pub struct DockerComposeGuard {
 
 impl DockerComposeGuard {
     pub fn new(file: &str) -> Self {
+        let project = project_name(file);
         // Compose files live under the workspace root's `examples/`; resolve
         // them against this crate's manifest dir (`crates/argus-dispatch`) so
         // the paths work regardless of where the test binary is invoked from.
@@ -21,10 +54,6 @@ impl DockerComposeGuard {
             .join(file)
             .to_string_lossy()
             .into_owned();
-        // Derive a project name that is unique per process and compose file so
-        // that parallel test binaries never share the same compose project.
-        let slug = file.replace(['/', '\\', '.'], "-");
-        let project = format!("argus-test-{}-{}", std::process::id(), slug);
         let guard = Self { file, project };
         guard.up();
         guard
@@ -50,5 +79,21 @@ impl DockerComposeGuard {
 impl Drop for DockerComposeGuard {
     fn drop(&mut self) {
         self.down();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_name;
+
+    #[test]
+    fn project_name_is_compose_safe() {
+        let name = project_name("../../Examples/My Dir.v2\\12_action/broker-compose.yml");
+        assert!(name.starts_with("argus-test-"));
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'),
+            "project name must match [a-z0-9_-]+, got: {name}"
+        );
     }
 }

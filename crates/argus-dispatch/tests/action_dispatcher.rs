@@ -16,16 +16,16 @@ use serde_json::json;
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use common::DockerComposeGuard;
 
-#[cfg(feature = "kafka")]
-use rdkafka::consumer::Consumer;
+#[cfg(any(feature = "rabbitmq", feature = "nats"))]
+use argus_dispatch::error::ActionDispatcherError;
 #[cfg(feature = "rabbitmq")]
 use lapin::{
     Connection, ConnectionProperties, ExchangeKind,
     options::{BasicConsumeOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions},
     types::FieldTable,
 };
-#[cfg(any(feature = "rabbitmq", feature = "nats"))]
-use argus_dispatch::error::ActionDispatcherError;
+#[cfg(feature = "kafka")]
+use rdkafka::consumer::Consumer;
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use tokio_stream::StreamExt;
 

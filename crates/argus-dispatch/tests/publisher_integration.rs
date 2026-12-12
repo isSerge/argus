@@ -19,21 +19,21 @@ use common::DockerComposeGuard;
 
 #[cfg(feature = "kafka")]
 use argus_core::models::action::KafkaConfig;
+#[cfg(feature = "nats")]
+use argus_core::models::action::NatsConfig;
+#[cfg(feature = "rabbitmq")]
+use argus_core::models::action::RabbitMqConfig;
 #[cfg(feature = "kafka")]
 use argus_dispatch::publisher::KafkaEventPublisher;
+#[cfg(feature = "nats")]
+use argus_dispatch::publisher::NatsEventPublisher;
+#[cfg(feature = "rabbitmq")]
+use argus_dispatch::publisher::RabbitMqEventPublisher;
 #[cfg(feature = "kafka")]
 use rdkafka::{
     ClientConfig, Message,
     consumer::{Consumer, StreamConsumer},
 };
-#[cfg(feature = "rabbitmq")]
-use argus_core::models::action::RabbitMqConfig;
-#[cfg(feature = "rabbitmq")]
-use argus_dispatch::publisher::RabbitMqEventPublisher;
-#[cfg(feature = "nats")]
-use argus_core::models::action::NatsConfig;
-#[cfg(feature = "nats")]
-use argus_dispatch::publisher::NatsEventPublisher;
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use tokio_stream::StreamExt;
 

@@ -24,7 +24,7 @@ async fn health_endpoint_unhealthy_when_ingestor_stale() {
     let repo = create_test_repo().await;
     let server = TestServer::new(repo).await;
     let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
-    server.app_metrics.metrics.write().await.last_progress_at =
+    server.app_metrics.metrics.write().await.last_poll_ok_at =
         Some(tokio::time::Instant::now() - threshold - Duration::from_secs(10));
 
     let resp = server.get("/health").await;
@@ -34,6 +34,33 @@ async fn health_endpoint_unhealthy_when_ingestor_stale() {
     assert_eq!(body["status"], "unhealthy");
     assert_eq!(body["checks"]["database"], "ok");
     assert_eq!(body["checks"]["ingestor"], "stale");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn health_ok_while_ready_stale_when_poll_loop_fresh() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
+    {
+        let mut metrics = server.app_metrics.metrics.write().await;
+        metrics.latest_processed_block = 100;
+        metrics.last_progress_at =
+            Some(tokio::time::Instant::now() - threshold - Duration::from_secs(10));
+        metrics.last_poll_ok_at = Some(tokio::time::Instant::now());
+    }
+
+    let health = server.get("/health").await;
+    assert_eq!(health.status(), 200);
+    let health_body: serde_json::Value = health.json().await.expect("Failed to parse JSON");
+    assert_eq!(health_body["checks"]["ingestor"], "ok");
+
+    let ready = server.get("/ready").await;
+    assert_eq!(ready.status(), 503);
+    let ready_body: serde_json::Value = ready.json().await.expect("Failed to parse JSON");
+    assert_eq!(ready_body["status"], "not_ready");
+    assert_eq!(ready_body["checks"]["ingestor"], "stale");
 
     server.cleanup();
 }

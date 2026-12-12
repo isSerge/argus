@@ -1,9 +1,9 @@
 //! Liveness (`/health`) and readiness (`/ready`) probes.
 //!
-//! Both fold database and ingestor checks into one verdict; startup grace is
-//! implicit in `/health` (no progress yet falls back to `start_time`), while
-//! `/ready` reports `starting` until the first block is processed — so the
-//! two endpoints can disagree during warm-up by design.
+//! Both fold database and ingestor checks into one verdict, but track
+//! different signals: `/health` poll-loop liveness (last completed cycle),
+//! `/ready` block-indexing progress — so upstream stalls surface on `/ready`
+//! alone and the two endpoints can disagree by design.
 
 use std::time::Duration;
 
@@ -44,13 +44,13 @@ fn probe_response(
     }
 }
 
-/// Reports liveness: the database responds and the ingestor made progress
-/// within the staleness threshold (no progress yet counts as fresh).
+/// Reports liveness: the database responds and the poll loop completed an
+/// ingestion cycle within the staleness threshold (none yet counts as fresh).
 pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     let db_ok = state.repo.health_check().await.is_ok();
 
     let metrics = state.app_metrics.metrics.read().await;
-    let reference = metrics.last_progress_at.unwrap_or(metrics.start_time);
+    let reference = metrics.last_poll_ok_at.unwrap_or(metrics.start_time);
     let ingestor_ok = reference.elapsed()
         <= Duration::from_secs(state.config.server.health_staleness_threshold_secs);
     drop(metrics);

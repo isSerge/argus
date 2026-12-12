@@ -14,6 +14,8 @@ async fn status_endpoint_returns_status_json() {
     assert!(body["uptime_secs"].as_u64().is_some());
     assert_eq!(body["latest_processed_block"], 0);
     assert_eq!(body["latest_processed_block_timestamp_secs"], 0);
+    assert_eq!(body["reorgs_detected"], 0);
+    assert!(body["secs_since_progress"].is_null());
 
     server.cleanup();
 }

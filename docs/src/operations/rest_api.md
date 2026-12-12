@@ -65,7 +65,7 @@ This error occurs when:
 
 -   **`GET /health`**
 
-    Reports the liveness of the service: the database responds and the ingestor has made progress recently.
+    Reports the liveness of the service: the database responds and the poll loop completed an ingestion cycle recently (before the first completed cycle, uptime counts as fresh). It does not track block-indexing progress — a frozen RPC head or quiet chain shows up on `GET /ready` instead.
 
     **Success Response (`200 OK`)**
     ```json
@@ -98,7 +98,7 @@ This error occurs when:
 
 -   **`GET /ready`**
 
-    Reports whether the service is ready to process blocks: unlike `GET /health`, the ingestor must have processed at least one block recently. Before the first block is processed the ingestor reports `starting`; after it goes too long without progress it reports `stale`.
+    Reports whether the service is ready to process blocks: unlike `GET /health`, which watches poll-loop liveness, the ingestor must have made recent block-indexing progress. Before the first block is processed the ingestor reports `starting`; after it goes too long without progress it reports `stale`.
 
     **Success Response (`200 OK`)**
     ```json
@@ -141,7 +141,8 @@ This error occurs when:
       "uptime_secs": 3600,
       "latest_processed_block": 18345678,
       "latest_processed_block_timestamp_secs": 1698382800,
-      "reorgs_detected": 0
+      "reorgs_detected": 0,
+      "secs_since_progress": 12
     }
     ```
 

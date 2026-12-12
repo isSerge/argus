@@ -106,7 +106,11 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
     pub async fn run(self) {
         loop {
             let backoff = match self.ingest_blocks().await {
-                Ok(()) => false,
+                Ok(()) => {
+                    self.app_metrics.metrics.write().await.last_poll_ok_at =
+                        Some(tokio::time::Instant::now());
+                    false
+                }
                 Err(e) => {
                     tracing::error!(
                         error = %e,

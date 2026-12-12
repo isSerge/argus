@@ -26,6 +26,8 @@ pub struct StatusResponse {
     pub latest_processed_block_timestamp_secs: u64,
     /// Number of chain reorgs detected since startup.
     pub reorgs_detected: u64,
+    /// Seconds since the ingestor last made progress, if it ever did.
+    pub secs_since_progress: Option<u64>,
 }
 
 /// Retrieves application status and metrics.
@@ -38,6 +40,7 @@ pub async fn status(State(state): State<ApiState>) -> Result<impl IntoResponse, 
         latest_processed_block: metrics.latest_processed_block,
         latest_processed_block_timestamp_secs: metrics.latest_processed_block_timestamp_secs,
         reorgs_detected: metrics.reorgs_detected,
+        secs_since_progress: metrics.last_progress_at.map(|t| t.elapsed().as_secs()),
     };
     Ok((StatusCode::OK, Json(response)))
 }

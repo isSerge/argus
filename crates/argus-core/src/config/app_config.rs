@@ -511,9 +511,7 @@ server:
         let app_yaml_path = temp_dir.path().join("app.yaml");
         std::fs::write(&app_yaml_path, config_content).unwrap();
 
-        let err = AppConfig::new(Some(temp_dir.path().to_str().unwrap()))
-            .unwrap_err()
-            .to_string();
+        let err = AppConfig::new(Some(temp_dir.path().to_str().unwrap())).unwrap_err().to_string();
         assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
     }
 }

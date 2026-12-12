@@ -541,13 +541,10 @@ mod tests {
 
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_in_closure = Arc::clone(&attempts);
-        harness
-            .mock_data_source
-            .expect_get_current_block_number()
-            .returning(move || {
-                attempts_in_closure.fetch_add(1, Ordering::Relaxed);
-                Err(DataSourceError::BlockNotFound(123))
-            });
+        harness.mock_data_source.expect_get_current_block_number().returning(move || {
+            attempts_in_closure.fetch_add(1, Ordering::Relaxed);
+            Err(DataSourceError::BlockNotFound(123))
+        });
 
         let (tx, _rx) = mpsc::channel(10);
         let token = CancellationToken::new();

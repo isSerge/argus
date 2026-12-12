@@ -104,7 +104,8 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     let db_ok = check_db(&state).await;
 
     let metrics = state.app_metrics.metrics.read().await;
-    let reference = metrics.last_poll_ok_at.max(metrics.last_progress_at).unwrap_or(metrics.start_time);
+    let reference =
+        metrics.last_poll_ok_at.max(metrics.last_progress_at).unwrap_or(metrics.start_time);
     let ingestor_ok = reference.elapsed()
         <= Duration::from_secs(state.config.server.health_staleness_threshold_secs);
     let age_secs = reference.elapsed().as_secs();

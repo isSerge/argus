@@ -110,12 +110,10 @@ pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
     let threshold = Duration::from_secs(state.config.server.health_staleness_threshold_secs);
     let metrics = state.app_metrics.metrics.read().await;
     let secs_since_progress = metrics.last_progress_at.map(|t| t.elapsed().as_secs());
-    let ingestor = if metrics.latest_processed_block == 0 {
-        "starting"
-    } else if metrics.last_progress_at.is_none_or(|t| t.elapsed() > threshold) {
-        "stale"
-    } else {
-        "ok"
+    let ingestor = match metrics.last_progress_at {
+        None => "starting",
+        Some(t) if t.elapsed() > threshold => "stale",
+        Some(_) => "ok",
     };
     drop(metrics);
 

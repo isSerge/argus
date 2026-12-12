@@ -170,6 +170,25 @@ async fn ready_endpoint_not_ready_while_starting() {
 }
 
 #[tokio::test]
+async fn ready_endpoint_ready_at_block_zero_when_progress_is_fresh() {
+    // Regression pin: block 0 (genesis) is a valid processed state, not the
+    // pre-start sentinel — freshness is judged by last_progress_at alone.
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    server.app_metrics.metrics.write().await.last_progress_at = Some(tokio::time::Instant::now());
+
+    let resp = server.get("/ready").await;
+
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "ready");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "ok");
+
+    server.cleanup();
+}
+
+#[tokio::test]
 async fn ready_endpoint_ready_after_block_processed() {
     let repo = create_test_repo().await;
     let server = TestServer::new(repo).await;

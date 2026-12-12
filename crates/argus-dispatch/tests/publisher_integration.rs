@@ -18,10 +18,10 @@ use tokio::time::timeout;
 use common::DockerComposeGuard;
 #[cfg(feature = "kafka")]
 use common::KAFKA_DOCKER_COMPOSE;
-#[cfg(feature = "rabbitmq")]
-use common::RABBITMQ_DOCKER_COMPOSE;
 #[cfg(feature = "nats")]
 use common::NATS_DOCKER_COMPOSE;
+#[cfg(feature = "rabbitmq")]
+use common::RABBITMQ_DOCKER_COMPOSE;
 
 #[cfg(feature = "kafka")]
 use argus_core::models::action::KafkaConfig;

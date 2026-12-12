@@ -15,10 +15,10 @@ use serde_json::json;
 
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use common::DockerComposeGuard;
-#[cfg(feature = "rabbitmq")]
-use common::RABBITMQ_DOCKER_COMPOSE;
 #[cfg(feature = "nats")]
 use common::NATS_DOCKER_COMPOSE;
+#[cfg(feature = "rabbitmq")]
+use common::RABBITMQ_DOCKER_COMPOSE;
 
 #[cfg(any(feature = "rabbitmq", feature = "nats"))]
 use argus_dispatch::error::ActionDispatcherError;

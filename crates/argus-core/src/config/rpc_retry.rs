@@ -2,10 +2,10 @@ use serde::Deserialize;
 
 /// Default average cost of a single RPC request in provider compute units.
 ///
-/// Matches alloy's heuristic (`eth_getBlockByNumber` ≈ 16 CU,
-/// `eth_getStorageAt` ≈ 17 CU on Alchemy). See the provider-tier table in
-/// `docs/src/user_guide/app_yaml.md`.
-const DEFAULT_AVG_COMPUTE_UNIT_COST: u64 = 17;
+/// Pinned to `eth_getLogs`' ~75 CU rather than a cheap read (~16 CU), so retry
+/// pacing stays free-tier-safe for log/receipt-heavy polling. See the
+/// provider-tier table in `docs/src/user_guide/app_yaml.md`.
+const DEFAULT_AVG_COMPUTE_UNIT_COST: u64 = 75;
 
 /// Configuration for the RPC retry backoff policy.
 #[derive(Debug, Deserialize, Clone)]
@@ -35,8 +35,8 @@ impl Default for RpcRetryConfig {
     fn default() -> Self {
         Self {
             max_retry: 10,
-            backoff_ms: 1000,
-            compute_units_per_second: 1000,
+            backoff_ms: 2000,
+            compute_units_per_second: 300,
             avg_compute_unit_cost: DEFAULT_AVG_COMPUTE_UNIT_COST,
         }
     }

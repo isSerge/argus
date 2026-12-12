@@ -52,12 +52,20 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn new(repo: Arc<dyn AppRepository>) -> Self {
+        let mut config = create_test_server_config("127.0.0.1:0").as_ref().clone();
+        config.server.api_key = Some("test-key".to_string());
+        Self::new_with_config(repo, config).await
+    }
+
+    /// Starts a [`TestServer`] with a caller-provided [`AppConfig`], for tests
+    /// that need non-default settings (e.g. a custom staleness threshold).
+    /// Binds an ephemeral port and overwrites `listen_address` with it.
+    pub async fn new_with_config(repo: Arc<dyn AppRepository>, mut config: AppConfig) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("Failed to bind");
         let addr = listener.local_addr().expect("Failed to get address");
         drop(listener); // Release port for the app to use
+        config.server.listen_address = addr.to_string();
 
-        let mut config = create_test_server_config(&addr.to_string()).as_ref().clone();
-        config.server.api_key = Some("test-key".to_string());
         let config = Arc::new(config);
 
         let metrics = AppMetrics::default();

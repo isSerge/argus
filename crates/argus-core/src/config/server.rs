@@ -67,6 +67,7 @@ mod tests {
     fn test_custom_server_config() {
         let yaml = r#"
           listen_address: "0.0.0.0:3333"
+          health_staleness_threshold_secs: 60
         "#;
         let config = Config::builder()
             .add_source(config::File::from_str(yaml, config::FileFormat::Yaml))
@@ -75,5 +76,6 @@ mod tests {
             .try_deserialize::<ServerConfig>()
             .unwrap();
         assert_eq!(config.listen_address, "0.0.0.0:3333");
+        assert_eq!(config.health_staleness_threshold_secs, 60);
     }
 }

@@ -110,6 +110,31 @@ async fn health_ok_while_ready_stale_when_poll_loop_fresh() {
 }
 
 #[tokio::test]
+async fn health_endpoint_honors_custom_staleness_threshold() {
+    let repo = create_test_repo().await;
+    let mut config = create_test_server_config("127.0.0.1:0").as_ref().clone();
+    config.server.api_key = Some("test-key".to_string());
+    config.server.health_staleness_threshold_secs = 10;
+    let server = TestServer::new_with_config(repo, config).await;
+    assert_eq!(server.config.server.health_staleness_threshold_secs, 10);
+
+    // Aged 20s: stale under the custom 10s threshold, fresh under the 300s
+    // default — only the configured threshold can explain the verdict below.
+    server.app_metrics.metrics.write().await.last_poll_ok_at =
+        Some(tokio::time::Instant::now() - Duration::from_secs(20));
+
+    let resp = server.get("/health").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "unhealthy");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "stale");
+
+    server.cleanup();
+}
+
+#[tokio::test]
 async fn health_endpoint_unhealthy_when_db_check_fails() {
     let mut repo = MockAppRepository::new();
     repo.expect_get_actions().returning(|_| Ok(Vec::new()));

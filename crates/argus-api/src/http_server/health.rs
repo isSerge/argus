@@ -23,7 +23,22 @@ use super::ApiState;
 const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn check_db(state: &ApiState) -> bool {
-    matches!(tokio::time::timeout(DB_PROBE_TIMEOUT, state.repo.health_check()).await, Ok(Ok(())))
+    check_db_future(state.repo.health_check()).await
+}
+
+// Split from `check_db` so tests can drive a synthetic future through the same
+// timeout path under paused time instead of stubbing the whole repo.
+async fn check_db_future(
+    fut: impl std::future::Future<Output = Result<(), argus_core::persistence::PersistenceError>>,
+) -> bool {
+    match tokio::time::timeout(DB_PROBE_TIMEOUT, fut).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            tracing::warn!(timeout_secs = DB_PROBE_TIMEOUT.as_secs(), "DB health check timed out");
+            false
+        }
+    }
 }
 
 /// Builds one probe verdict: 200/`ok_status` only when the database is up and
@@ -146,7 +161,7 @@ mod tests {
         Event, Id, Level, Metadata, Subscriber,
         field::{Field, Visit},
         span::{Attributes, Record},
-        subscriber::with_default,
+        subscriber::{set_default, with_default},
     };
 
     /// `(level, message)` pairs of every event dispatched while installed;
@@ -229,5 +244,24 @@ mod tests {
 
         let events = drive("ready", "Readiness probe became ready", false, &[true]);
         assert_eq!(events, [(Level::INFO, "Readiness probe became ready".to_owned())]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn db_probe_timeout_returns_false_and_warns() {
+        let start = tokio::time::Instant::now();
+        let recording = Recording::default();
+        // Thread-scoped default survives the `.await`; the closure-based
+        // `with_default` helper cannot span one.
+        let _guard = set_default(RecordingSubscriber(recording.clone()));
+
+        let ok = check_db_future(std::future::pending::<
+            Result<(), argus_core::persistence::PersistenceError>,
+        >())
+        .await;
+
+        assert!(!ok);
+        assert_eq!(start.elapsed(), DB_PROBE_TIMEOUT);
+        let events = recording.0.lock().unwrap().clone();
+        assert_eq!(events, [(Level::WARN, "DB health check timed out".to_owned())]);
     }
 }

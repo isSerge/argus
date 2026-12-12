@@ -5,7 +5,10 @@
 //! `/ready` block-indexing progress — so upstream stalls surface on `/ready`
 //! alone and the two endpoints can disagree by design.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use axum::{
     extract::State,
@@ -44,6 +47,36 @@ fn probe_response(
     }
 }
 
+/// Logs only verdict flips: `warn!` entering unhealthy, `info!` on recovery;
+/// `flag` is initialized to the expected boot side (healthy / not-ready) so
+/// that first matching observation stays silent.
+fn log_flip(
+    flag: &AtomicBool,
+    probe: &'static str,
+    ok: bool,
+    db_status: &'static str,
+    ingestor: &str,
+    secs_since_progress: Option<u64>,
+) {
+    match (flag.swap(ok, Ordering::Relaxed), ok) {
+        (true, false) => tracing::warn!(
+            probe,
+            database = db_status,
+            ingestor,
+            secs_since_progress,
+            "Health probe transitioned to unhealthy"
+        ),
+        (false, true) => tracing::info!(
+            probe,
+            database = db_status,
+            ingestor,
+            secs_since_progress,
+            "Health probe recovered"
+        ),
+        _ => {}
+    }
+}
+
 /// Reports liveness: the database responds and the poll loop completed an
 /// ingestion cycle within the staleness threshold (none yet counts as fresh).
 pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
@@ -53,9 +86,20 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     let reference = metrics.last_poll_ok_at.unwrap_or(metrics.start_time);
     let ingestor_ok = reference.elapsed()
         <= Duration::from_secs(state.config.server.health_staleness_threshold_secs);
+    let secs_since_progress = metrics.last_progress_at.map(|t| t.elapsed().as_secs());
     drop(metrics);
 
-    probe_response(db_ok, if ingestor_ok { "ok" } else { "stale" }, "ok", "unhealthy")
+    let ingestor = if ingestor_ok { "ok" } else { "stale" };
+    let response = probe_response(db_ok, ingestor, "ok", "unhealthy");
+    log_flip(
+        &state.health_ok,
+        "health",
+        response.0 == StatusCode::OK,
+        if db_ok { "ok" } else { "error" },
+        ingestor,
+        secs_since_progress,
+    );
+    response
 }
 
 /// Reports readiness: the database responds and the ingestor processed at
@@ -65,6 +109,7 @@ pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
 
     let threshold = Duration::from_secs(state.config.server.health_staleness_threshold_secs);
     let metrics = state.app_metrics.metrics.read().await;
+    let secs_since_progress = metrics.last_progress_at.map(|t| t.elapsed().as_secs());
     let ingestor = if metrics.latest_processed_block == 0 {
         "starting"
     } else if metrics.last_progress_at.is_none_or(|t| t.elapsed() > threshold) {
@@ -74,5 +119,14 @@ pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
     };
     drop(metrics);
 
-    probe_response(db_ok, ingestor, "ready", "not_ready")
+    let response = probe_response(db_ok, ingestor, "ready", "not_ready");
+    log_flip(
+        &state.ready_ok,
+        "ready",
+        response.0 == StatusCode::OK,
+        if db_ok { "ok" } else { "error" },
+        ingestor,
+        secs_since_progress,
+    );
+    response
 }

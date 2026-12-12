@@ -18,6 +18,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            features: ''
+          - name: all-features
+            features: --all-features
     env:
       DATABASE_URL: 'sqlite://data/data.db'
       SQLX_OFFLINE: '1'
@@ -31,21 +39,17 @@ jobs:
 
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
 
       - name: Check code formatting
         run: cargo fmt --all -- --check
 
       - name: Run cargo check
-        run: cargo check --workspace
-
-      - name: Run cargo check (all features)
-        run: cargo check --workspace --all-features
+        run: cargo check --workspace ${{ matrix.features }}
 
       - name: Run cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run cargo clippy (all features)
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -53,4 +57,4 @@ jobs:
           tool: cargo-nextest
 
       - name: Run tests
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace ${{ matrix.features }}

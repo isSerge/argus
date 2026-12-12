@@ -25,4 +25,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Free-tier-safe defaults for `RpcRetryConfig` (#266).
 - Removed public fallback `rpc_urls` from example configs (#265).
 
-[Unreleased]: https://github.com/isSerge/argus/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/isSerge/argus/commits/main

@@ -17,7 +17,12 @@ Checklist for cutting a release of Argus. Work happens on `main`.
    cargo check -p argus
    ```
 
-3. Update `CHANGELOG.md`: rename the `## [Unreleased]` section to `## [X.Y.Z] - YYYY-MM-DD`, open a fresh empty `## [Unreleased]` above it, and add the matching compare link at the bottom.
+3. Update `CHANGELOG.md`: rename the `## [Unreleased]` section to `## [X.Y.Z] - YYYY-MM-DD`, open a fresh empty `## [Unreleased]` above it, and update the reference links at the bottom:
+
+   ```markdown
+   [Unreleased]: https://github.com/isSerge/argus/compare/vX.Y.Z...HEAD
+   [X.Y.Z]: https://github.com/isSerge/argus/releases/tag/vX.Y.Z
+   ```
 
 ## 2. Pre-release checks
 

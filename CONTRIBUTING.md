@@ -61,3 +61,7 @@ For detailed instructions on how to run the benchmarks, see the [benchmarks/READ
 3.  Fill out the pull request template, providing a clear description of your changes and linking to any relevant issues.
 4.  Ensure all CI checks pass.
 5.  A maintainer will review your PR, provide feedback, and merge it once it's ready.
+
+## Releases
+
+Releases are performed by maintainers following the checklist in [RELEASING.md](./RELEASING.md).

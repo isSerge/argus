@@ -69,6 +69,14 @@ For more details on how to run and profile the benchmarks yourself, see the [`be
     cargo install sqlx-cli
     ```
 
+3.  **(Optional) Broker integrations:**
+
+    Kafka, RabbitMQ, and NATS actions are opt-in Cargo features and are not included in a default build. Enable them when building:
+
+    ```bash
+    cargo build --release --features kafka,rabbitmq,nats   # or --all-features
+    ```
+
 ## Configuration
 
 The application's behavior is primarily configured through three YAML files located in the `configs` directory: `app.yaml`, `monitors.yaml`, and `actions.yaml`. You can specify an alternative directory using the `--config-dir` CLI argument.

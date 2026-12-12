@@ -80,6 +80,12 @@ Once the prerequisites are in place, you can clone the repository and build the 
 
     The final binary will be located at `target/release/argus`.
 
+    Broker integrations (Kafka, RabbitMQ, NATS) are opt-in Cargo features. To use actions of those types, enable the matching features when building:
+
+    ```bash
+    cargo build --release --features kafka,rabbitmq,nats   # or --all-features
+    ```
+
 ## Next Steps
 
 With Argus successfully compiled, the next step is to set up your configuration files and prepare the database. This is covered in the [Quick Start](./quick_start.md) guide.

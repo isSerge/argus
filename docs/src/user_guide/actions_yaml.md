@@ -120,6 +120,8 @@ If a `message` template is provided, it will be rendered and printed. If `messag
 
 The `kafka` action sends the full `MonitorMatch` JSON payload to a specified Apache Kafka topic.
 
+**Note:** requires the opt-in `kafka` Cargo feature — build with `--features kafka` (or `--all-features`).
+
 ```yaml
 - name: "kafka-action"
   kafka:
@@ -160,6 +162,8 @@ The `kafka` action sends the full `MonitorMatch` JSON payload to a specified Apa
 
 The `rabbitmq` action sends the full `MonitorMatch` JSON payload to a RabbitMQ exchange.
 
+**Note:** requires the opt-in `rabbitmq` Cargo feature — build with `--features rabbitmq` (or `--all-features`).
+
 ```yaml
 - name: "rabbitmq-action"
   rabbitmq:
@@ -176,6 +180,8 @@ The `rabbitmq` action sends the full `MonitorMatch` JSON payload to a RabbitMQ e
 ### NATS
 
 The `nats` action sends the full `MonitorMatch` JSON payload to a NATS subject.
+
+**Note:** requires the opt-in `nats` Cargo feature — build with `--features nats` (or `--all-features`).
 
 ```yaml
 - name: "nats-action"

@@ -65,7 +65,7 @@ This error occurs when:
 
 -   **`GET /health`**
 
-    Reports the liveness of the service: the database responds and the poll loop completed an ingestion cycle recently (before the first completed cycle, uptime counts as fresh). It does not track block-indexing progress — a frozen RPC head or quiet chain shows up on `GET /ready` instead. Only those upstream stalls stay on `GET /ready` alone: persistent RPC errors prevent poll cycles from completing, so they also trip `GET /health` after `server.health_staleness_threshold_secs`.
+    Reports the liveness of the service: the database responds and the poll loop completed an ingestion cycle recently — or active backfill is making progress (before the first of these signals, uptime counts as fresh). It does not track block-indexing progress — a frozen RPC head or quiet chain shows up on `GET /ready` instead. Only those upstream stalls stay on `GET /ready` alone: persistent RPC errors prevent poll cycles from completing, so they also trip `GET /health` after `server.health_staleness_threshold_secs`.
 
     **Success Response (`200 OK`)**
     ```json
@@ -78,7 +78,7 @@ This error occurs when:
     }
     ```
 
-    **Error Response (`503 Service Unavailable`)** — returned when the database is unreachable or the ingestor has not made progress within `server.health_staleness_threshold_secs`:
+    **Error Response (`503 Service Unavailable`)** — returned when the database is unreachable or no poll cycle has completed — and active backfill has made no progress — within `server.health_staleness_threshold_secs`:
     ```json
     {
       "status": "unhealthy",

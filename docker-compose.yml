@@ -8,7 +8,7 @@ services:
     # It points to the config directory mounted via the volumes section.
     command: run --config-dir /app/configs
 
-    # Liveness probe: reports unhealthy if the HTTP API server fails to answer /health
+    # Liveness probe: reports unhealthy if the HTTP API server fails to answer /health or returns 503
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:$${ARGUS_HEALTHCHECK_PORT:-8080}/health || exit 1"]
       interval: 30s

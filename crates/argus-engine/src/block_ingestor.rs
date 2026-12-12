@@ -107,8 +107,12 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
         loop {
             let backoff = match self.ingest_blocks().await {
                 Ok(()) => {
-                    self.app_metrics.metrics.write().await.last_poll_ok_at =
-                        Some(tokio::time::Instant::now());
+                    // A mid-cycle cancellation can return Ok(()); don't stamp
+                    // liveness freshly right before exiting.
+                    if !self.cancellation_token.is_cancelled() {
+                        self.app_metrics.metrics.write().await.last_poll_ok_at =
+                            Some(tokio::time::Instant::now());
+                    }
                     false
                 }
                 Err(e) => {

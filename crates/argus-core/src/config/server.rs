@@ -12,8 +12,9 @@ pub struct ServerConfig {
     #[serde(rename = "api_key", default = "default_api_key_from_env")]
     pub api_key: Option<String>,
 
-    /// Maximum age (in seconds) of ingestor progress before the server
-    /// reports itself as stale.
+    /// Maximum age (in seconds) before staleness is reported: `GET /health`
+    /// requires a completed poll cycle (or active backfill progress), while
+    /// `GET /ready` requires block-indexing progress.
     #[serde(default = "default_health_staleness_threshold_secs")]
     pub health_staleness_threshold_secs: u64,
 }

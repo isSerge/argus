@@ -33,13 +33,13 @@ This will start a Kafka broker in detached mode, listening on `localhost:9092`.
 To test this monitor against historical blocks, use the `dry-run` command:
 
 ```bash
-cargo run --release -- dry-run --from 23159290 --to 23159291 --config-dir examples/10_action_with_kafka_publisher/
+cargo run --release --features kafka -- dry-run --from 23159290 --to 23159291 --config-dir examples/10_action_with_kafka_publisher/
 ```
 
 Run with `debug` logs:
 
 ```bash
-RUST_LOG=debug cargo run --release -- dry-run --from 23159290 --to 23159291 --config-dir examples/10_action_with_kafka_publisher/
+RUST_LOG=debug cargo run --release --features kafka -- dry-run --from 23159290 --to 23159291 --config-dir examples/10_action_with_kafka_publisher/
 ```
 
 #### 3. Verify the Output in Kafka

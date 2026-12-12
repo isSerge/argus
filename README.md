@@ -19,7 +19,7 @@ Argus is an open-source, self-hosted monitoring tool for EVM chains. It's design
 -   **EVM Value Wrappers**: Convenient functions like `ether`, `gwei`, and `usdc` for handling common token denominations, plus a generic `decimals` function for custom tokens. This makes filter scripts more readable and less error-prone.
 -   **Multi-Channel Notifications**: Supports webhook, Slack, Discord, and Telegram notifications, allowing for easy integration with your favorite services.
 -   **Advanced Notification Policies**: Support alert aggregation and throttling to reduce noise.
--   **Message Queue Integration**: Stream filtered events into Kafka, RabbitMQ and NATS for scalable data pipelines and event-driven architectures.
+-   **Message Queue Integration (opt-in)**: Stream filtered events into Kafka, RabbitMQ, or NATS by building with `--features kafka,rabbitmq,nats` (or `--all-features`).
 -   **Stateful Processing**: Tracks its progress in a local SQLite database, allowing it to stop and resume from where it left off without missing any blocks.
 -   **REST API for Introspection**: A read-only HTTP API to observe the status and configuration of running monitors.
 -   **CLI Dry-Run Mode**: A `dry-run` command allows you to test your monitor against a range of historical blocks to ensure it works as expected before deploying it live.
@@ -67,6 +67,14 @@ For more details on how to run and profile the benchmarks yourself, see the [`be
 2.  **Install `sqlx-cli`:**
     ```bash
     cargo install sqlx-cli
+    ```
+
+3.  **(Optional) Broker integrations:**
+
+    Kafka, RabbitMQ, and NATS actions are opt-in Cargo features and are not included in a default build. Enable them when building:
+
+    ```bash
+    cargo build --release --features kafka,rabbitmq,nats   # or --all-features
     ```
 
 ## Configuration

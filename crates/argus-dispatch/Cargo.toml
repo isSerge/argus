@@ -32,5 +32,7 @@ url.workspace = true
 [dev-dependencies]
 alloy.workspace = true
 argus-core = { workspace = true, features = ["test-utils"] }
+mockito.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-stream.workspace = true
 serde_json.workspace = true

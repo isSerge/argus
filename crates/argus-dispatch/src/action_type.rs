@@ -10,7 +10,7 @@ use super::{Action, ActionDispatcherError, ActionPayload, StdoutAction, WebhookA
 pub enum ActionType {
     /// A webhook-based action, which includes generic webhooks as well as
     /// platform-specific ones like Discord, Slack, and Telegram.
-    Webhook(WebhookAction),
+    Webhook(Box<WebhookAction>),
     /// An action that logs messages to standard output, primarily for testing
     /// and debugging purposes.
     Stdout(StdoutAction),

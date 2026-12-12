@@ -18,6 +18,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            features: ''
+          - name: all-features
+            features: --all-features
     env:
       DATABASE_URL: 'sqlite://data/data.db'
       SQLX_OFFLINE: '1'
@@ -26,20 +34,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check Rust toolchain parity
+        run: |
+          ver=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "$ver"
+          grep -q "FROM rust:${ver}-bookworm" Dockerfile
+          ! grep -rnE '^[[:space:]]*uses: dtolnay/rust-toolchain@' .github/workflows | grep -v "@${ver}"
+
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
 
       - name: Check code formatting
         run: cargo fmt --all -- --check
 
       - name: Run cargo check
-        run: cargo check --workspace
+        run: cargo check --workspace ${{ matrix.features }}
 
       - name: Run cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -47,4 +64,4 @@ jobs:
           tool: cargo-nextest
 
       - name: Run tests
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace ${{ matrix.features }}

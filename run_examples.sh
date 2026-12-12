@@ -10,6 +10,9 @@ set -e
 
 EXAMPLES_DIR="examples"
 
+# Build once with all features to avoid per-example LTO relinks.
+cargo build --release --bin argus --all-features
+
 # Find all numbered example directories
 for example_dir in $(find "$EXAMPLES_DIR" -mindepth 1 -maxdepth 1 -type d -name "[0-9]*" | sort); do
     echo "========================================================================"
@@ -23,11 +26,18 @@ for example_dir in $(find "$EXAMPLES_DIR" -mindepth 1 -maxdepth 1 -type d -name 
     fi
 
     # Extract the full dry-run command from the README.md
-    command=$(grep -o 'cargo run --release -- dry-run .*' "$readme_path" | head -n 1)
+    command=$(grep -o 'cargo run --release\( --features [^ ]*\)\? -- dry-run .*' "$readme_path" | head -n 1)
 
     if [ -z "$command" ]; then
         echo "WARNING: Could not find dry-run command in $readme_path. Skipping."
         continue
+    fi
+
+    if [[ $command =~ ^cargo\ run\ --release(\ --features\ [^\ ]+)?\ --\ (.*)$ ]]; then
+        command="./target/release/argus ${BASH_REMATCH[2]}"
+    else
+        echo "ERROR: Could not rewrite command to use prebuilt binary: $command"
+        exit 1
     fi
 
     echo "Executing command: $command"

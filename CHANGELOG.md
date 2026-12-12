@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Opt-in Cargo features `kafka`, `rabbitmq`, and `nats`: broker clients are no longer built into the default binary.
+- Opt-in broker feature-flag notes in `README.md` and the docs (installation and `actions.yaml` guides), plus release docs (`CHANGELOG.md`, `RELEASING.md`).
+- Stateful `/health` and `/ready` HTTP probes and a container `HEALTHCHECK` (#264).
+- `${VAR}` environment variable interpolation for RPC URLs in `app.yaml` and example configs (#252, #253).
+- Transaction type exposed in the Rhai monitor context (#250).
+
+### Changed
+
+- `[profile.release]` now enables LTO, symbol stripping, and `codegen-units = 1`, producing smaller, faster release binaries.
+- Rust toolchain pinned to `1.99.0` via `rust-toolchain.toml` (with `rustfmt` and `clippy` components), aligned across CI and the Dockerfile.
+
+### Fixed
+
+- Free-tier-safe defaults for `RpcRetryConfig` (#266).
+- Removed public fallback `rpc_urls` from example configs (#265).
+
+[Unreleased]: https://github.com/isSerge/argus/commits/main

@@ -1,13 +1,11 @@
 # ---- Chef ----
-# Stable toolchain, matches rust-toolchain.toml
-FROM rust:bookworm AS chef
+# Toolchain pinned to 1.99.0, exact match to rust-toolchain.toml
+FROM rust:1.99.0-bookworm AS chef
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
-    cmake \
     pkg-config \
     libssl-dev \
-    libsasl2-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # Install cargo-chef
@@ -42,8 +40,6 @@ RUN groupadd --system --gid 1001 appuser && \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     ca-certificates \
-    librdkafka1 \
-    libsasl2-modules \
     curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

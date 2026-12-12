@@ -32,13 +32,13 @@ This will start a RabbitMQ broker in detached mode, with the AMQP protocol liste
 To test this monitor against historical blocks, use the `dry-run` command:
 
 ```bash
-cargo run --release -- dry-run --from 23159290 --to 23159291 --config-dir examples/11_action_with_rabbitmq_publisher/
+cargo run --release --features rabbitmq -- dry-run --from 23159290 --to 23159291 --config-dir examples/11_action_with_rabbitmq_publisher/
 ```
 
 Run with `debug` logs:
 
 ```bash
-RUST_LOG=debug cargo run --release -- dry-run --from 23159290 --to 23159291 --config-dir examples/11_action_with_rabbitmq_publisher/
+RUST_LOG=debug cargo run --release --features rabbitmq -- dry-run --from 23159290 --to 23159291 --config-dir examples/11_action_with_rabbitmq_publisher/
 ```
 
 #### 3. Verify the Output in RabbitMQ

@@ -65,18 +65,66 @@ This error occurs when:
 
 -   **`GET /health`**
 
-    Provides a simple health check of the API server.
+    Reports the liveness of the service: the database responds and the ingestor has made progress recently.
 
     **Success Response (`200 OK`)**
     ```json
     {
-      "status": "ok"
+      "status": "ok",
+      "checks": {
+        "database": "ok",
+        "ingestor": "ok"
+      }
+    }
+    ```
+
+    **Error Response (`503 Service Unavailable`)** — returned when the database is unreachable or the ingestor has not made progress within `server.health_staleness_threshold_secs`:
+    ```json
+    {
+      "status": "unhealthy",
+      "checks": {
+        "database": "error",
+        "ingestor": "stale"
+      }
     }
     ```
 
     **Example Usage:**
     ```bash
     curl http://localhost:8080/health
+    ```
+
+### Readiness Check
+
+-   **`GET /ready`**
+
+    Reports whether the service is ready to process blocks: unlike `GET /health`, the ingestor must have processed at least one block recently. Before the first block is processed the ingestor reports `starting`; after it goes too long without progress it reports `stale`.
+
+    **Success Response (`200 OK`)**
+    ```json
+    {
+      "status": "ready",
+      "checks": {
+        "database": "ok",
+        "ingestor": "ok"
+      }
+    }
+    ```
+
+    **Error Response (`503 Service Unavailable`)**
+    ```json
+    {
+      "status": "not_ready",
+      "checks": {
+        "database": "ok",
+        "ingestor": "starting"
+      }
+    }
+    ```
+
+    **Example Usage:**
+    ```bash
+    curl http://localhost:8080/ready
     ```
 
 ### Application Status

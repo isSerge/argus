@@ -8,6 +8,14 @@ services:
     # It points to the config directory mounted via the volumes section.
     command: run --config-dir /app/configs
 
+    # Liveness probe: reports unhealthy if the HTTP API server fails to answer /health
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
     # Loads environment variables from a .env file in the same directory
     env_file:
       - .env

@@ -69,3 +69,9 @@ docker run --rm -d \
 - `-v "$(pwd)/...:/app/..."`: Mount local directories for configuration and data persistence. The `:ro` flag makes the `configs` and `abis` directories read-only inside the container.
 - `ghcr.io/isserge/argus-rs:latest`: The Docker image to use.
 - `run --config-dir /app/configs`: The command to execute inside the container.
+
+### Health Checks
+
+The image defines a Docker `HEALTHCHECK` that runs every 30 seconds and requests `GET /health` on port 8080 (see the [Health Check endpoint](rest_api.md#health-check)). A container is reported `unhealthy` if the endpoint fails to answer. Note that the built-in HTTP API server must be enabled for this probe to succeed — set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable) and leave `listen_address` on its default port `8080`.
+
+For orchestrators that run their own probes, `GET /ready` is the recommended readiness endpoint: it returns `503` until Argus has processed its first block, and reverts to `503` if the ingestor stops making progress.

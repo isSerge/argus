@@ -44,6 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     librdkafka1 \
     libsasl2-modules \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # Copy the application binary
@@ -53,5 +54,8 @@ COPY migrations /app/migrations
 # Use a non-root user to run the application
 RUN chown -R appuser:appuser /app
 USER appuser
+# Liveness probe: reports unhealthy if the HTTP API server fails to answer /health
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -sf http://127.0.0.1:8080/health || exit 1
+
 # Set the entrypoint
 ENTRYPOINT ["/usr/local/bin/argus"]

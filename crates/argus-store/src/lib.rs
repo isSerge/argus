@@ -147,7 +147,10 @@ mod tests {
 
         // Rationale: health_check returning Ok on a closed pool would mask shutdown bugs.
         repo.pool.close().await;
-        assert!(repo.health_check().await.is_err());
+        assert!(matches!(
+            repo.health_check().await,
+            Err(PersistenceError::OperationFailed(_))
+        ));
     }
 
     #[tokio::test]

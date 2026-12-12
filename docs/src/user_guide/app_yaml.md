@@ -160,7 +160,7 @@ server:
 | :--- | :--- | :--- |
 | `listen_address` | The address and port for the HTTP server to listen on. | |
 | `api_key` | Optional API key for securing write endpoints. If not set in config, falls back to `ARGUS_API_KEY` environment variable. **Required** for write operations like `POST /monitors`. | `null` |
-| `health_staleness_threshold_secs` | Optional maximum age (in seconds) of ingestor progress before `GET /health` reports `stale`. | `300` |
+| `health_staleness_threshold_secs` | Optional maximum age (in seconds) of ingestor progress before `GET /health` reports `stale` and `GET /ready` reports `stale`. | `300` |
 
 **Security Note:** All write endpoints (like `POST /monitors`) require bearer token authentication. The API key must be included in the `Authorization` header as `Bearer <your-api-key>`. Read-only endpoints like `GET /monitors` and `GET /health` do not require authentication.
 

@@ -88,7 +88,8 @@ fn log_flip(
 }
 
 /// Reports liveness: the database responds and the poll loop completed an
-/// ingestion cycle within the staleness threshold (none yet counts as fresh).
+/// ingestion cycle within the staleness threshold (before the first completed
+/// cycle, `start_time` is used as the reference).
 pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     let db_ok = check_db(&state).await;
 
@@ -97,7 +98,6 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     let ingestor_ok = reference.elapsed()
         <= Duration::from_secs(state.config.server.health_staleness_threshold_secs);
     let secs_since_progress = metrics.last_progress_at.map(|t| t.elapsed().as_secs());
-    drop(metrics);
 
     let ingestor = if ingestor_ok { "ok" } else { "stale" };
     let response = probe_response(db_ok, ingestor, "ok", "unhealthy");
@@ -125,7 +125,6 @@ pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
         Some(t) if t.elapsed() > threshold => "stale",
         Some(_) => "ok",
     };
-    drop(metrics);
 
     let response = probe_response(db_ok, ingestor, "ready", "not_ready");
     log_flip(

@@ -217,6 +217,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
                 let mut metrics = self.app_metrics.metrics.write().await;
                 metrics.latest_processed_block = block_num;
                 metrics.latest_processed_block_timestamp_secs = block_timestamp;
+                metrics.last_progress_at = Some(tokio::time::Instant::now());
             }
 
             from_block = to_block + 1;

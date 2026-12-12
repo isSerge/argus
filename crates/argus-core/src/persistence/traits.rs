@@ -54,6 +54,9 @@ pub trait AppRepository: Send + Sync {
         note: &str,
     ) -> Result<(), PersistenceError>;
 
+    /// Performs a lightweight liveness probe against the storage backend.
+    async fn health_check(&self) -> Result<(), PersistenceError>;
+
     // Monitor management operations:
 
     /// Retrieves all monitors for a specific network.

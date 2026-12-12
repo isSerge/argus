@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 /// Configuration for the REST API server.
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
     /// Address and port for the HTTP server to listen on.
     #[serde(default = "default_api_server_listen_address")]
@@ -11,6 +11,21 @@ pub struct ServerConfig {
     /// If not set in config, falls back to `ARGUS_API_KEY` env var.
     #[serde(rename = "api_key", default = "default_api_key_from_env")]
     pub api_key: Option<String>,
+
+    /// Maximum age (in seconds) of ingestor progress before the server
+    /// reports itself as stale.
+    #[serde(default = "default_health_staleness_threshold_secs")]
+    pub health_staleness_threshold_secs: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            listen_address: default_api_server_listen_address(),
+            api_key: None,
+            health_staleness_threshold_secs: default_health_staleness_threshold_secs(),
+        }
+    }
 }
 
 /// Provides the default value for api_server_listen_address.
@@ -21,6 +36,11 @@ fn default_api_server_listen_address() -> String {
 /// Loads the API key from the `ARGUS_API_KEY` environment variable.
 fn default_api_key_from_env() -> Option<String> {
     std::env::var("ARGUS_API_KEY").ok()
+}
+
+/// Provides the default staleness threshold for health checks.
+fn default_health_staleness_threshold_secs() -> u64 {
+    300
 }
 
 #[cfg(test)]
@@ -39,6 +59,8 @@ mod tests {
             .try_deserialize::<ServerConfig>()
             .unwrap();
         assert_eq!(config.listen_address, default_api_server_listen_address());
+        assert_eq!(config.health_staleness_threshold_secs, 300);
+        assert_eq!(ServerConfig::default().health_staleness_threshold_secs, 300);
     }
 
     #[test]

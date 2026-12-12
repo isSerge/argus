@@ -30,7 +30,9 @@ Run the full gate before tagging:
 
 ```sh
 cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo nextest run --workspace
 cargo nextest run --workspace --all-features
 ```
 

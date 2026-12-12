@@ -19,6 +19,16 @@ use serde_json::json;
 
 use super::ApiState;
 
+// Bounded so a hung DB returns `error` before the container `HEALTHCHECK` curl timeout expires.
+const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn check_db(state: &ApiState) -> bool {
+    matches!(
+        tokio::time::timeout(DB_PROBE_TIMEOUT, state.repo.health_check()).await,
+        Ok(Ok(()))
+    )
+}
+
 /// Builds one probe verdict: 200/`ok_status` only when the database is up and
 /// the ingestor reads `"ok"`; any other ingestor value still renders verbatim
 /// in the 503 body so callers can distinguish `starting` from `stale`.
@@ -80,7 +90,7 @@ fn log_flip(
 /// Reports liveness: the database responds and the poll loop completed an
 /// ingestion cycle within the staleness threshold (none yet counts as fresh).
 pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
-    let db_ok = state.repo.health_check().await.is_ok();
+    let db_ok = check_db(&state).await;
 
     let metrics = state.app_metrics.metrics.read().await;
     let reference = metrics.last_poll_ok_at.unwrap_or(metrics.start_time);
@@ -105,7 +115,7 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
 /// Reports readiness: the database responds and the ingestor processed at
 /// least one block recently (`starting` until then, `stale` afterwards).
 pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
-    let db_ok = state.repo.health_check().await.is_ok();
+    let db_ok = check_db(&state).await;
 
     let threshold = Duration::from_secs(state.config.server.health_staleness_threshold_secs);
     let metrics = state.app_metrics.metrics.read().await;

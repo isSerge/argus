@@ -4,6 +4,7 @@ mod abi;
 mod actions;
 mod auth;
 mod error;
+mod health;
 mod monitors;
 mod status;
 
@@ -16,7 +17,6 @@ use argus_monitor::{MonitorPersistenceValidator, MonitorValidator};
 use auth::auth;
 use axum::{
     Router, middleware,
-    response::{IntoResponse, Json},
     routing::{delete, get, patch, post, put},
 };
 use error::ApiError;
@@ -24,7 +24,6 @@ use monitors::{
     create_monitor, delete_monitor, get_monitor_details, get_monitors, update_monitor,
     update_monitor_status,
 };
-use serde_json::json;
 use status::status;
 use tokio::sync::watch;
 
@@ -41,10 +40,6 @@ pub struct ApiState {
     config_tx: watch::Sender<()>,
     /// Shared persistence validator used by handlers to validate payloads.
     monitor_persistence_validator: Arc<MonitorPersistenceValidator>,
-}
-
-async fn health() -> impl IntoResponse {
-    Json(json!({ "status": "ok" }))
 }
 
 /// Runs the HTTP server based on the provided application configuration.
@@ -73,7 +68,8 @@ pub async fn run_server_from_config(
     let state = ApiState { config, repo, app_metrics, config_tx, monitor_persistence_validator };
 
     let app = Router::new()
-        .route("/health", get(health))
+        .route("/health", get(health::health))
+        .route("/ready", get(health::ready))
         .route("/status", get(status))
         // Monitors routes
         .route(

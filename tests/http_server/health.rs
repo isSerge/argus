@@ -1,7 +1,10 @@
+use std::{sync::Arc, time::Duration};
+
 use crate::helpers::*;
+use argus_core::persistence::{PersistenceError, traits::MockAppRepository};
 
 #[tokio::test]
-async fn health_endpoint_returns_ok() {
+async fn health_endpoint_returns_ok_on_fresh_server() {
     let repo = create_test_repo().await;
     let server = TestServer::new(repo).await;
 
@@ -10,6 +13,130 @@ async fn health_endpoint_returns_ok() {
     assert_eq!(resp.status(), 200);
     let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
     assert_eq!(body["status"], "ok");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "ok");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn health_endpoint_unhealthy_when_ingestor_stale() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
+    server.app_metrics.metrics.write().await.last_progress_at =
+        Some(tokio::time::Instant::now() - threshold - Duration::from_secs(10));
+
+    let resp = server.get("/health").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "unhealthy");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "stale");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn health_endpoint_unhealthy_when_db_check_fails() {
+    let mut repo = MockAppRepository::new();
+    repo.expect_get_actions().returning(|_| Ok(Vec::new()));
+    repo.expect_health_check()
+        .returning(|| Err(PersistenceError::OperationFailed("db down".to_string())));
+    let server = TestServer::new(Arc::new(repo)).await;
+
+    let resp = server.get("/health").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "unhealthy");
+    assert_eq!(body["checks"]["database"], "error");
+    assert_eq!(body["checks"]["ingestor"], "ok");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn ready_endpoint_not_ready_while_starting() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+
+    let resp = server.get("/ready").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "not_ready");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "starting");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn ready_endpoint_ready_after_block_processed() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    {
+        let mut metrics = server.app_metrics.metrics.write().await;
+        metrics.latest_processed_block = 100;
+        metrics.last_progress_at = Some(tokio::time::Instant::now());
+    }
+
+    let resp = server.get("/ready").await;
+
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "ready");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "ok");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn ready_endpoint_not_ready_when_ingestor_stale() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
+    {
+        let mut metrics = server.app_metrics.metrics.write().await;
+        metrics.latest_processed_block = 100;
+        metrics.last_progress_at =
+            Some(tokio::time::Instant::now() - threshold - Duration::from_secs(10));
+    }
+
+    let resp = server.get("/ready").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "not_ready");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "stale");
+
+    server.cleanup();
+}
+
+#[tokio::test]
+async fn ready_endpoint_not_ready_when_db_check_fails() {
+    let mut repo = MockAppRepository::new();
+    repo.expect_get_actions().returning(|_| Ok(Vec::new()));
+    repo.expect_health_check()
+        .returning(|| Err(PersistenceError::OperationFailed("db down".to_string())));
+    let server = TestServer::new(Arc::new(repo)).await;
+    {
+        let mut metrics = server.app_metrics.metrics.write().await;
+        metrics.latest_processed_block = 100;
+        metrics.last_progress_at = Some(tokio::time::Instant::now());
+    }
+
+    let resp = server.get("/ready").await;
+
+    assert_eq!(resp.status(), 503);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "not_ready");
+    assert_eq!(body["checks"]["database"], "error");
+    assert_eq!(body["checks"]["ingestor"], "ok");
 
     server.cleanup();
 }

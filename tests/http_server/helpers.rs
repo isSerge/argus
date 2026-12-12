@@ -43,17 +43,29 @@ pub struct TestServer {
     pub address: SocketAddr,
     pub server_handle: task::JoinHandle<()>,
     pub client: Client,
+    /// Clone of the metrics the server holds, for simulating ingestor states.
+    pub app_metrics: AppMetrics,
+    /// The config the server runs with, for reading thresholds in tests.
+    pub config: Arc<AppConfig>,
     _config_rx: watch::Receiver<()>,
 }
 
 impl TestServer {
     pub async fn new(repo: Arc<dyn AppRepository>) -> Self {
+        let mut config = create_test_server_config("127.0.0.1:0").as_ref().clone();
+        config.server.api_key = Some("test-key".to_string());
+        Self::new_with_config(repo, config).await
+    }
+
+    /// Starts a [`TestServer`] with a caller-provided [`AppConfig`], for tests
+    /// that need non-default settings (e.g. a custom staleness threshold).
+    /// Binds an ephemeral port and overwrites `listen_address` with it.
+    pub async fn new_with_config(repo: Arc<dyn AppRepository>, mut config: AppConfig) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("Failed to bind");
         let addr = listener.local_addr().expect("Failed to get address");
         drop(listener); // Release port for the app to use
+        config.server.listen_address = addr.to_string();
 
-        let mut config = create_test_server_config(&addr.to_string()).as_ref().clone();
-        config.server.api_key = Some("test-key".to_string());
         let config = Arc::new(config);
 
         let metrics = AppMetrics::default();
@@ -63,12 +75,14 @@ impl TestServer {
         let actions = repo.get_actions(&config.network_id).await.unwrap_or_default();
         let monitor_validator = Arc::new(create_monitor_validator(&actions, None).await);
 
-        // Spawn the actual app server
+        // Clones are kept on TestServer so tests can drive ingestor state.
+        let server_config = config.clone();
+        let server_metrics = metrics.clone();
         let server_handle = task::spawn(async move {
             http_server::run_server_from_config(
-                config,
+                server_config,
                 repo,
-                metrics,
+                server_metrics,
                 config_tx,
                 monitor_validator,
             )
@@ -78,7 +92,14 @@ impl TestServer {
         // Wait for server to start
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-        Self { address: addr, server_handle, client: Client::new(), _config_rx: config_rx }
+        Self {
+            address: addr,
+            server_handle,
+            client: Client::new(),
+            app_metrics: metrics,
+            config,
+            _config_rx: config_rx,
+        }
     }
 
     pub async fn new_with_test_monitors() -> (Self, Arc<SqliteStateRepository>) {

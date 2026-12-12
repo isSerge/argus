@@ -140,6 +140,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_health_check() {
+        let repo = setup_test_db().await;
+
+        repo.health_check().await.unwrap();
+
+        // Rationale: health_check returning Ok on a closed pool would mask shutdown bugs.
+        repo.pool.close().await;
+        assert!(matches!(repo.health_check().await, Err(PersistenceError::OperationFailed(_))));
+    }
+
+    #[tokio::test]
     async fn test_get_and_set_last_processed_block() {
         let repo = setup_test_db().await;
         let network = &NetworkId::from("mainnet");

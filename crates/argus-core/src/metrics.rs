@@ -13,6 +13,10 @@ pub struct Metrics {
     pub latest_processed_block_timestamp_secs: u64,
     /// Number of chain reorgs detected since startup.
     pub reorgs_detected: u64,
+    /// The last time the ingestor made progress, if any.
+    pub last_progress_at: Option<tokio::time::Instant>,
+    /// The last time the poll loop completed an ingestion cycle, if any.
+    pub last_poll_ok_at: Option<tokio::time::Instant>,
 }
 
 impl Default for Metrics {
@@ -22,6 +26,8 @@ impl Default for Metrics {
             latest_processed_block: 0,
             latest_processed_block_timestamp_secs: 0,
             reorgs_detected: 0,
+            last_progress_at: None,
+            last_poll_ok_at: None,
         }
     }
 }

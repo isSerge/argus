@@ -166,6 +166,35 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Validates semantic invariants that serde cannot express, surfacing them
+    /// on the same `ConfigError` type as the rest of the load path.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.server.health_staleness_threshold_secs == 0 {
+            return Err(ConfigError::Message(
+                "server.health_staleness_threshold_secs must be greater than 0".to_string(),
+            ));
+        }
+
+        let threshold = Duration::from_secs(self.server.health_staleness_threshold_secs);
+        if threshold <= self.polling_interval_ms {
+            tracing::warn!(
+                threshold_secs = self.server.health_staleness_threshold_secs,
+                polling_interval_ms = self.polling_interval_ms.as_millis() as u64,
+                "server.health_staleness_threshold_secs is not greater than polling_interval_ms; \
+                 the ingestor may flap stale/ok between successful polls"
+            );
+        }
+        if self.expected_block_time_ms.is_some_and(|bt| threshold <= bt) {
+            tracing::warn!(
+                threshold_secs = self.server.health_staleness_threshold_secs,
+                "server.health_staleness_threshold_secs is not greater than expected_block_time_ms; \
+                 the ingestor may flap stale/ok between blocks"
+            );
+        }
+
+        Ok(())
+    }
+
     /// Creates a new `AppConfig` by reading from the configuration directory.
     pub fn new(config_dir: Option<&str>) -> Result<Self, ConfigError> {
         let config_dir_str = config_dir.unwrap_or("configs");
@@ -180,6 +209,7 @@ impl AppConfig {
         let expanded = env_expansion::expand_env_vars(raw)?;
         let mut config: Self =
             serde_json::from_value(expanded).map_err(|e| ConfigError::Message(e.to_string()))?;
+        config.validate()?;
 
         let config_path = Path::new(config_dir_str);
 
@@ -441,5 +471,47 @@ abi_config_path: abis/
         unsafe {
             std::env::remove_var("RPC_URL_TEST_OVERRIDE");
         }
+    }
+
+    #[test]
+    fn test_validate_rejects_zero_health_staleness_threshold() {
+        let mut config = AppConfig::default();
+        assert!(config.validate().is_ok());
+
+        config.server.health_staleness_threshold_secs = 0;
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_warns_but_accepts_threshold_not_greater_than_intervals() {
+        let mut config = AppConfig::default();
+        config.server.health_staleness_threshold_secs = 1;
+        config.polling_interval_ms = Duration::from_secs(1);
+        config.expected_block_time_ms = Some(Duration::from_secs(1));
+
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_app_config_new_rejects_zero_health_staleness_threshold() {
+        let config_content = r#"
+database_url: "sqlite::memory:"
+rpc_urls:
+  - "http://localhost:8545"
+network_id: "testnet"
+confirmation_blocks: 12
+block_chunk_size: 0
+polling_interval_ms: 10000
+abi_config_path: abis/
+server:
+  health_staleness_threshold_secs: 0
+"#;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let app_yaml_path = temp_dir.path().join("app.yaml");
+        std::fs::write(&app_yaml_path, config_content).unwrap();
+
+        let err = AppConfig::new(Some(temp_dir.path().to_str().unwrap())).unwrap_err().to_string();
+        assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
     }
 }

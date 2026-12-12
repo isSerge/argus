@@ -65,18 +65,66 @@ This error occurs when:
 
 -   **`GET /health`**
 
-    Provides a simple health check of the API server.
+    Reports the liveness of the service: the database responds and the poll loop completed an ingestion cycle recently — or active backfill is making progress (before the first of these signals, uptime counts as fresh). It does not track block-indexing progress — a frozen RPC head or quiet chain shows up on `GET /ready` instead. Only those upstream stalls stay on `GET /ready` alone: persistent RPC errors prevent poll cycles from completing, so they also trip `GET /health` after `server.health_staleness_threshold_secs`.
 
     **Success Response (`200 OK`)**
     ```json
     {
-      "status": "ok"
+      "status": "ok",
+      "checks": {
+        "database": "ok",
+        "ingestor": "ok"
+      }
+    }
+    ```
+
+    **Error Response (`503 Service Unavailable`)** — returned when the database is unreachable or no poll cycle has completed — and active backfill has made no progress — within `server.health_staleness_threshold_secs`:
+    ```json
+    {
+      "status": "unhealthy",
+      "checks": {
+        "database": "error",
+        "ingestor": "stale"
+      }
     }
     ```
 
     **Example Usage:**
     ```bash
     curl http://localhost:8080/health
+    ```
+
+### Readiness Check
+
+-   **`GET /ready`**
+
+    Reports whether the service is ready to process blocks: unlike `GET /health`, which watches poll-loop liveness, the ingestor must have made recent block-indexing progress. Progress is measured send-side: a block counts as progress when the ingestor forwards it to the processing pipeline, slightly ahead of its durable commit in the database. Before the first block is processed the ingestor reports `starting`; after it goes too long without progress it reports `stale`.
+
+    **Success Response (`200 OK`)**
+    ```json
+    {
+      "status": "ready",
+      "checks": {
+        "database": "ok",
+        "ingestor": "ok"
+      }
+    }
+    ```
+
+    **Error Response (`503 Service Unavailable`)**
+    ```json
+    {
+      "status": "not_ready",
+      "checks": {
+        "database": "ok",
+        "ingestor": "starting"
+      }
+    }
+    ```
+
+    **Example Usage:**
+    ```bash
+    curl http://localhost:8080/ready
     ```
 
 ### Application Status
@@ -93,7 +141,8 @@ This error occurs when:
       "uptime_secs": 3600,
       "latest_processed_block": 18345678,
       "latest_processed_block_timestamp_secs": 1698382800,
-      "reorgs_detected": 0
+      "reorgs_detected": 0,
+      "secs_since_progress": 12
     }
     ```
 

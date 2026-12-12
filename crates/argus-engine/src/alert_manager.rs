@@ -482,6 +482,10 @@ mod tests {
             self.repo_mock.flush().await
         }
 
+        async fn health_check(&self) -> Result<(), PersistenceError> {
+            self.repo_mock.health_check().await
+        }
+
         async fn save_emergency_state(
             &self,
             network_id: &NetworkId,

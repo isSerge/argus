@@ -153,12 +153,14 @@ These settings control the built-in REST API server. The API server provides rea
 server:
   listen_address: "0.0.0.0:8080"
   api_key: null  # Can be set via ARGUS_API_KEY environment variable
+  health_staleness_threshold_secs: 300
 ```
 
-| Parameter | Description |
-| :--- | :--- |
-| `listen_address` | The address and port for the HTTP server to listen on. |
-| `api_key` | Optional API key for securing write endpoints. If not set in config, falls back to `ARGUS_API_KEY` environment variable. **Required** for write operations like `POST /monitors`. |
+| Parameter | Description | Default |
+| :--- | :--- | :--- |
+| `listen_address` | The address and port for the HTTP server to listen on. | |
+| `api_key` | Optional API key for securing write endpoints. If not set in config, falls back to `ARGUS_API_KEY` environment variable. **Required** for write operations like `POST /monitors`. | `null` |
+| `health_staleness_threshold_secs` | Optional maximum age (in seconds) before staleness is reported: `GET /health` reports `stale` when no poll cycle has completed (or active backfill has made no progress), and `GET /ready` reports `stale` when block-indexing progress stops. | `300` |
 
 **Security Note:** All write endpoints (like `POST /monitors`) require bearer token authentication. The API key must be included in the `Authorization` header as `Bearer <your-api-key>`. Read-only endpoints like `GET /monitors` and `GET /health` do not require authentication.
 

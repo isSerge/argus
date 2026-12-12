@@ -4,10 +4,11 @@ mod abi;
 mod actions;
 mod auth;
 mod error;
+mod health;
 mod monitors;
 mod status;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, sync::atomic::AtomicBool};
 
 use abi::{delete_abi, get_abi_by_name, list_abis, upload_abi};
 use actions::{create_action, delete_action, get_action_details, get_actions, update_action};
@@ -16,7 +17,6 @@ use argus_monitor::{MonitorPersistenceValidator, MonitorValidator};
 use auth::auth;
 use axum::{
     Router, middleware,
-    response::{IntoResponse, Json},
     routing::{delete, get, patch, post, put},
 };
 use error::ApiError;
@@ -24,7 +24,6 @@ use monitors::{
     create_monitor, delete_monitor, get_monitor_details, get_monitors, update_monitor,
     update_monitor_status,
 };
-use serde_json::json;
 use status::status;
 use tokio::sync::watch;
 
@@ -41,10 +40,10 @@ pub struct ApiState {
     config_tx: watch::Sender<()>,
     /// Shared persistence validator used by handlers to validate payloads.
     monitor_persistence_validator: Arc<MonitorPersistenceValidator>,
-}
-
-async fn health() -> impl IntoResponse {
-    Json(json!({ "status": "ok" }))
+    /// Probe flip trackers: `/health` boots `true`, `/ready` `false`, so the
+    /// first observation on the expected boot side stays silent.
+    health_ok: Arc<AtomicBool>,
+    ready_ok: Arc<AtomicBool>,
 }
 
 /// Runs the HTTP server based on the provided application configuration.
@@ -70,10 +69,19 @@ pub async fn run_server_from_config(
         monitor_validator.clone(),
     ));
 
-    let state = ApiState { config, repo, app_metrics, config_tx, monitor_persistence_validator };
+    let state = ApiState {
+        config,
+        repo,
+        app_metrics,
+        config_tx,
+        monitor_persistence_validator,
+        health_ok: Arc::new(AtomicBool::new(true)),
+        ready_ok: Arc::new(AtomicBool::new(false)),
+    };
 
     let app = Router::new()
-        .route("/health", get(health))
+        .route("/health", get(health::health))
+        .route("/ready", get(health::ready))
         .route("/status", get(status))
         // Monitors routes
         .route(

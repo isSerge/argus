@@ -224,6 +224,17 @@ impl AppRepository for SqliteStateRepository {
         Ok(())
     }
 
+    /// Performs a lightweight liveness probe against the database.
+    #[tracing::instrument(skip(self), level = "debug")]
+    async fn health_check(&self) -> Result<(), PersistenceError> {
+        self.execute_query_with_error_handling(
+            "health check query",
+            sqlx::query("SELECT 1").execute(&self.pool),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// Saves emergency state during shutdown (e.g., partial progress).
     #[tracing::instrument(skip(self), level = "debug")]
     async fn save_emergency_state(

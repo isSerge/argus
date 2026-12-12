@@ -54,12 +54,14 @@ fn probe_response(
     }
 }
 
-/// Logs only verdict flips: `warn!` entering unhealthy, `info!` on recovery;
-/// `flag` is initialized to the expected boot side (healthy / not-ready) so
-/// that first matching observation stays silent.
+/// Logs only verdict flips: `warn!` entering unhealthy, `info!` with `up_msg`
+/// on recovery. Boot-side silence is provided by the initial values on
+/// [`super::ApiState::health_ok`] / [`super::ApiState::ready_ok`]; `up_msg`
+/// varies by endpoint because first-ever readiness is not a "recovery".
 fn log_flip(
     flag: &AtomicBool,
     probe: &'static str,
+    up_msg: &'static str,
     ok: bool,
     db_status: &'static str,
     ingestor: &str,
@@ -73,13 +75,9 @@ fn log_flip(
             secs_since_activity,
             "Health probe transitioned to unhealthy"
         ),
-        (false, true) => tracing::info!(
-            probe,
-            database = db_status,
-            ingestor,
-            secs_since_activity,
-            "Health probe recovered"
-        ),
+        (false, true) => {
+            tracing::info!(probe, database = db_status, ingestor, secs_since_activity, "{up_msg}")
+        }
         _ => {}
     }
 }
@@ -101,6 +99,7 @@ pub async fn health(State(state): State<ApiState>) -> impl IntoResponse {
     log_flip(
         &state.health_ok,
         "health",
+        "Health probe recovered",
         response.0 == StatusCode::OK,
         if db_ok { "ok" } else { "error" },
         ingestor,
@@ -127,10 +126,108 @@ pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
     log_flip(
         &state.ready_ok,
         "ready",
+        "Readiness probe became ready",
         response.0 == StatusCode::OK,
         if db_ok { "ok" } else { "error" },
         ingestor,
         secs_since_progress,
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fmt,
+        sync::{Arc, Mutex},
+    };
+    use tracing::{
+        Event, Id, Level, Metadata, Subscriber,
+        field::{Field, Visit},
+        span::{Attributes, Record},
+        subscriber::with_default,
+    };
+
+    /// `(level, message)` pairs of every event dispatched while installed;
+    /// hand-rolled to avoid a `tracing-subscriber` dev-dependency.
+    #[derive(Clone, Default)]
+    struct Recording(Arc<Mutex<Vec<(Level, String)>>>);
+
+    struct RecordingSubscriber(Recording);
+
+    impl Subscriber for RecordingSubscriber {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut visitor = MessageVisitor(String::new());
+            event.record(&mut visitor);
+            let Recording(events) = &self.0;
+            events.lock().unwrap().push((*event.metadata().level(), visitor.0));
+        }
+
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    struct MessageVisitor(String);
+
+    impl Visit for MessageVisitor {
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    fn capture(flip: impl FnOnce()) -> Vec<(Level, String)> {
+        let recording = Recording::default();
+        with_default(RecordingSubscriber(recording.clone()), flip);
+        recording.0.lock().unwrap().clone()
+    }
+
+    fn drive(
+        probe: &'static str,
+        up_msg: &'static str,
+        boot: bool,
+        seq: &[bool],
+    ) -> Vec<(Level, String)> {
+        let flag = AtomicBool::new(boot);
+        capture(|| {
+            for &ok in seq {
+                log_flip(&flag, probe, up_msg, ok, "ok", "ok", Some(0));
+            }
+        })
+    }
+
+    #[test]
+    fn same_state_is_silent() {
+        assert!(drive("health", "Health probe recovered", true, &[true, true]).is_empty());
+        assert!(drive("ready", "Readiness probe became ready", false, &[false, false]).is_empty());
+    }
+
+    #[test]
+    fn healthy_to_unhealthy_emits_warn() {
+        let events = drive("health", "Health probe recovered", true, &[false]);
+        assert_eq!(events, [(Level::WARN, "Health probe transitioned to unhealthy".to_owned())]);
+    }
+
+    #[test]
+    fn recovery_emits_info_with_probe_specific_message() {
+        let events = drive("health", "Health probe recovered", false, &[true]);
+        assert_eq!(events, [(Level::INFO, "Health probe recovered".to_owned())]);
+
+        let events = drive("ready", "Readiness probe became ready", false, &[true]);
+        assert_eq!(events, [(Level::INFO, "Readiness probe became ready".to_owned())]);
+    }
 }

@@ -20,6 +20,29 @@ async fn health_endpoint_returns_ok_on_fresh_server() {
 }
 
 #[tokio::test]
+async fn health_endpoint_ok_during_in_flight_backfill() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+    let threshold = Duration::from_secs(server.config.server.health_staleness_threshold_secs);
+    {
+        let mut metrics = server.app_metrics.metrics.write().await;
+        metrics.start_time = tokio::time::Instant::now() - threshold - Duration::from_secs(10);
+        metrics.last_poll_ok_at = None;
+        metrics.last_progress_at = Some(tokio::time::Instant::now());
+    }
+
+    let resp = server.get("/health").await;
+
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["checks"]["database"], "ok");
+    assert_eq!(body["checks"]["ingestor"], "ok");
+
+    server.cleanup();
+}
+
+#[tokio::test]
 async fn health_endpoint_unhealthy_when_ingestor_stale() {
     let repo = create_test_repo().await;
     let server = TestServer::new(repo).await;

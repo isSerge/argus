@@ -182,6 +182,8 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
             self.config.log_chunk_size,
         );
 
+        // TODO: bounding `ingest_blocks()` to a single chunk per `run()` iteration would
+        // naturally bound liveness updates and cancellation responsiveness during long backfills.
         while from_block <= safe_to_block {
             if self.cancellation_token.is_cancelled() {
                 tracing::info!("Cancellation requested, stopping block ingestion.");

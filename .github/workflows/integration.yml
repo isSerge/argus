@@ -4,9 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'tests/publisher_integration.rs'
       - 'tests/action_dispatcher.rs'
-      - 'tests/docker_compose_guard.rs'
       - 'crates/argus-dispatch/**'
       - 'examples/10_action_with_kafka_publisher/**'
       - 'examples/11_action_with_rabbitmq_publisher/**'
@@ -15,9 +13,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'tests/publisher_integration.rs'
       - 'tests/action_dispatcher.rs'
-      - 'tests/docker_compose_guard.rs'
       - 'crates/argus-dispatch/**'
       - 'examples/10_action_with_kafka_publisher/**'
       - 'examples/11_action_with_rabbitmq_publisher/**'
@@ -45,7 +41,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@v2
@@ -59,4 +55,4 @@ jobs:
         # Serial: the docker-compose examples map fixed host ports
         # (5672/4222/9092) which are global on the Docker daemon, so same-
         # service tests collide if run in parallel.
-        run: cargo nextest run --workspace --run-ignored only --retries 2 --no-fail-fast --test-threads 1
+        run: cargo nextest run --workspace --all-features --run-ignored only --retries 2 --no-fail-fast --test-threads 1

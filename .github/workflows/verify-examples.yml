@@ -23,13 +23,15 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
 
       - name: Build binaries
-        run: cargo build --workspace --release
+        # --all-features: broker examples (10/11/12) exercise the kafka,
+        # rabbitmq and nats publishers, which are feature-gated.
+        run: cargo build --workspace --release --all-features
 
       - name: Run examples
         env:

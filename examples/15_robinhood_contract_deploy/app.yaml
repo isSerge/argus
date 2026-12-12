@@ -6,7 +6,6 @@ database_url: "sqlite:data/monitor.db"
 # short recent window).
 rpc_urls:
   - "${RPC_URL_ROBINHOOD_CHAIN:-https://rpc.mainnet.chain.robinhood.com}"
-  - "https://robinhood-rpc.publicnode.com"
 
 network_id: "robinhood-chain"
 abi_config_path: abis/

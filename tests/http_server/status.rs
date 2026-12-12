@@ -19,3 +19,20 @@ async fn status_endpoint_returns_status_json() {
 
     server.cleanup();
 }
+
+#[tokio::test]
+async fn status_endpoint_reports_secs_since_progress_when_progressing() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+
+    server.app_metrics.metrics.write().await.last_progress_at =
+        Some(tokio::time::Instant::now() - std::time::Duration::from_secs(5));
+
+    let resp = server.get("/status").await;
+
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.expect("Failed to parse JSON");
+    assert!(body["secs_since_progress"].as_u64().is_some_and(|s| s >= 5));
+
+    server.cleanup();
+}

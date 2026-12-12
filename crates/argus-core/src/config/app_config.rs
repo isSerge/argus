@@ -482,4 +482,38 @@ abi_config_path: abis/
         let err = config.validate().unwrap_err().to_string();
         assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
     }
+
+    #[test]
+    fn test_validate_warns_but_accepts_threshold_not_greater_than_intervals() {
+        let mut config = AppConfig::default();
+        config.server.health_staleness_threshold_secs = 1;
+        config.polling_interval_ms = Duration::from_secs(1);
+        config.expected_block_time_ms = Some(Duration::from_secs(1));
+
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_app_config_new_rejects_zero_health_staleness_threshold() {
+        let config_content = r#"
+database_url: "sqlite::memory:"
+rpc_urls:
+  - "http://localhost:8545"
+network_id: "testnet"
+confirmation_blocks: 12
+block_chunk_size: 0
+polling_interval_ms: 10000
+abi_config_path: abis/
+server:
+  health_staleness_threshold_secs: 0
+"#;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let app_yaml_path = temp_dir.path().join("app.yaml");
+        std::fs::write(&app_yaml_path, config_content).unwrap();
+
+        let err = AppConfig::new(Some(temp_dir.path().to_str().unwrap()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
+    }
 }

@@ -241,7 +241,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, sync::atomic::AtomicUsize};
 
     use alloy::primitives::B256;
     use argus_core::{
@@ -522,6 +522,55 @@ mod tests {
 
         let metrics = app_metrics.metrics.read().await;
         assert!(metrics.last_poll_ok_at.is_some());
+        assert!(metrics.last_progress_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_ingestor_run_loop_does_not_stamp_poll_ok_on_error() {
+        // A failed cycle must not stamp poll-loop liveness: run() stamps
+        // last_poll_ok_at only on Ok, so persistent RPC errors age /health
+        // into staleness instead of keeping it fresh.
+        let mut harness = TestHarness::new();
+
+        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(100)));
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_in_closure = Arc::clone(&attempts);
+        harness
+            .mock_data_source
+            .expect_get_current_block_number()
+            .returning(move || {
+                attempts_in_closure.fetch_add(1, Ordering::Relaxed);
+                Err(DataSourceError::BlockNotFound(123))
+            });
+
+        let (tx, _rx) = mpsc::channel(10);
+        let token = CancellationToken::new();
+        let app_metrics = harness.app_metrics.clone();
+        let ingestor = harness.build(tx, token.clone());
+
+        let handle = tokio::spawn(ingestor.run());
+
+        // run() logs and backs off without stamping any liveness metrics.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while attempts.load(Ordering::Relaxed) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "run() did not attempt a poll cycle within the deadline"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        token.cancel();
+        match tokio::time::timeout(std::time::Duration::from_secs(1), handle).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("Ingestor task panicked: {:?}", e),
+            Err(_) => panic!("Ingestor task did not shut down within the timeout"),
+        }
+
+        let metrics = app_metrics.metrics.read().await;
+        assert!(metrics.last_poll_ok_at.is_none());
         assert!(metrics.last_progress_at.is_none());
     }
 

@@ -35,8 +35,8 @@ impl Default for RpcRetryConfig {
     fn default() -> Self {
         Self {
             max_retry: 10,
-            backoff_ms: 2000,
-            compute_units_per_second: 300,
+            backoff_ms: 3000,
+            compute_units_per_second: 150,
             avg_compute_unit_cost: DEFAULT_AVG_COMPUTE_UNIT_COST,
         }
     }

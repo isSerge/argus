@@ -172,8 +172,8 @@ These settings control the behavior of the client used to communicate with the E
 ```yaml
 rpc_retry_config:
   max_retry: 10
-  backoff_ms: 2000
-  compute_units_per_second: 300
+  backoff_ms: 3000
+  compute_units_per_second: 150
   avg_compute_unit_cost: 75
 ```
 

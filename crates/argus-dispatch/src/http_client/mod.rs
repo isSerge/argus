@@ -4,5 +4,5 @@
 mod client;
 mod pool;
 
-pub use client::create_retryable_http_client;
-pub use pool::{HttpClientError, HttpClientPool};
+pub use pool::HttpClientError;
+pub(crate) use pool::HttpClientPool;

@@ -14,7 +14,7 @@ use reqwest_retry::{Jitter, RetryTransientMiddleware, policies::ExponentialBacko
 ///
 /// # Returns
 /// A `ClientWithMiddleware` that includes retry capabilities
-pub fn create_retryable_http_client(
+pub(crate) fn create_retryable_http_client(
     config: &HttpRetryConfig,
     base_client: reqwest::Client,
 ) -> ClientWithMiddleware {

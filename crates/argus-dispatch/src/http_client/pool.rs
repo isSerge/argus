@@ -24,7 +24,7 @@ pub enum HttpClientError {
 
 /// A pool for managing and reusing HTTP clients, keyed by `HttpRetryConfig`
 /// so that different retry strategies result in different, isolated clients.
-pub struct HttpClientPool {
+pub(crate) struct HttpClientPool {
     clients: HashMap<HttpRetryConfig, Arc<ClientWithMiddleware>>,
     base_client_config: BaseHttpClientConfig,
 }

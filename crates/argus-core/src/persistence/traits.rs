@@ -163,9 +163,12 @@ pub trait AppRepository: Send + Sync {
         network_id: &NetworkId,
         action_id: &ActionId,
     ) -> Result<Vec<crate::models::monitor::MonitorConfig>, PersistenceError>;
+}
 
-    // Outbox management operations:
-
+/// Represents the outbox persistence interface for queued action delivery.
+#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
+#[async_trait]
+pub trait OutboxRepository: Send + Sync {
     /// Enqueues a batch of actions to be executed later by adding them to the
     /// outbox.
     async fn enqueue_outbox_batch(

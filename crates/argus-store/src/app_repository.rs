@@ -10,7 +10,7 @@ use argus_core::{
     },
     persistence::{
         error::PersistenceError,
-        traits::{AppRepository, OutboxItem},
+        traits::{AppRepository, OutboxItem, OutboxRepository},
     },
 };
 use async_trait::async_trait;
@@ -942,7 +942,10 @@ impl AppRepository for SqliteStateRepository {
         );
         Ok(monitors)
     }
+}
 
+#[async_trait]
+impl OutboxRepository for SqliteStateRepository {
     async fn enqueue_outbox_batch(
         &self,
         items: Vec<(String, ActionPayload)>,

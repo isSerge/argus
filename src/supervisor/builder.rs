@@ -1,7 +1,7 @@
 //! This module provides the `SupervisorBuilder` for constructing a
 //! `Supervisor`.
 
-use argus_core::persistence::traits::{AppRepository, KeyValueStore};
+use argus_core::persistence::traits::{AppRepository, KeyValueStore, OutboxRepository};
 use argus_providers::EvmRpcSource;
 
 use super::Supervisor;
@@ -31,7 +31,7 @@ impl Default for SupervisorBuilder<(), ()> {
 
 impl<C, M> SupervisorBuilder<C, M> {
     /// Sets the application context for the `Supervisor`.
-    pub fn context<T: AppRepository + KeyValueStore + 'static>(
+    pub fn context<T: AppRepository + KeyValueStore + OutboxRepository + 'static>(
         self,
         context: AppContext<T>,
     ) -> SupervisorBuilder<Provided<AppContext<T>>, M> {
@@ -47,7 +47,7 @@ impl<C, M> SupervisorBuilder<C, M> {
     }
 }
 
-impl<T: AppRepository + KeyValueStore + 'static>
+impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static>
     SupervisorBuilder<Provided<AppContext<T>>, Provided<AppMetrics>>
 {
     /// Assembles and validates the components to build a `Supervisor`.

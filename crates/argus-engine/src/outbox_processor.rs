@@ -5,20 +5,20 @@ use std::{sync::Arc, time::Duration};
 
 use argus_core::{
     config::OutboxConfig,
-    persistence::traits::{AppRepository, OutboxItem},
+    persistence::traits::{OutboxItem, OutboxRepository},
 };
 use argus_dispatch::ActionDispatcher;
 use futures::{StreamExt, stream};
 use tokio_util::sync::CancellationToken;
 
 /// Service responsible for processing the persistent action queue.
-pub struct OutboxProcessor<S: AppRepository + ?Sized> {
+pub struct OutboxProcessor<S: OutboxRepository + ?Sized> {
     state: Arc<S>,
     dispatcher: Arc<ActionDispatcher>,
     config: OutboxConfig,
 }
 
-impl<S: AppRepository + ?Sized + Send + Sync + 'static> OutboxProcessor<S> {
+impl<S: OutboxRepository + ?Sized + Send + Sync + 'static> OutboxProcessor<S> {
     /// Creates a new OutboxProcessor instance.
     pub fn new(state: Arc<S>, dispatcher: Arc<ActionDispatcher>, config: OutboxConfig) -> Self {
         Self { state, dispatcher, config }

@@ -20,7 +20,7 @@ pub use argus_core::metrics::{AppMetrics, Metrics};
 use argus_core::{
     config::{AppConfig, InitialStartBlock},
     models::{action::ActionConfig, monitor::MonitorConfig},
-    persistence::traits::{AppRepository, KeyValueStore},
+    persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
 };
 use argus_dispatch::{ActionDispatcher, http_client::HttpClientPool, template::TemplateService};
 use argus_engine::{alert_manager::AlertManager, filtering::RhaiFilteringEngine};
@@ -34,7 +34,7 @@ use crate::loader::load_config;
 
 /// The application context, holding configuration, database repository,
 /// ABI service, script compiler, and EVM data provider.
-pub struct AppContext<T: AppRepository + KeyValueStore> {
+pub struct AppContext<T: AppRepository + KeyValueStore + OutboxRepository> {
     /// Shared application configuration.
     pub config: AppConfig,
 

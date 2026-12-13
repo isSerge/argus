@@ -29,7 +29,7 @@ use argus_core::{
     models::{BlockData, CorrelatedBlockData, monitor::Monitor, monitor_match::MonitorMatch},
     persistence::{
         error::PersistenceError,
-        traits::{AppRepository, KeyValueStore},
+        traits::{AppRepository, KeyValueStore, OutboxRepository},
     },
     providers::traits::{DataSource, DataSourceError},
 };
@@ -119,7 +119,7 @@ pub enum SupervisorError {
 /// for their startup, shutdown, and health monitoring. Once `run` is called, it
 /// becomes
 ///  the main process loop for the entire application.
-pub struct Supervisor<T: AppRepository + KeyValueStore + 'static> {
+pub struct Supervisor<T: AppRepository + KeyValueStore + OutboxRepository + 'static> {
     /// Shared application configuration.
     config: Arc<AppConfig>,
 
@@ -159,7 +159,7 @@ pub struct Supervisor<T: AppRepository + KeyValueStore + 'static> {
     action_dispatcher: Arc<ActionDispatcher>,
 }
 
-impl<T: AppRepository + KeyValueStore + Send + Sync + 'static> Supervisor<T> {
+impl<T: AppRepository + KeyValueStore + OutboxRepository + Send + Sync + 'static> Supervisor<T> {
     /// Creates a new Supervisor instance with all its required components.
     ///
     /// This is typically called by the `SupervisorBuilder` after it has

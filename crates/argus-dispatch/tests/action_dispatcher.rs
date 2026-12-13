@@ -458,6 +458,76 @@ async fn test_failure_with_non_retryable_error() {
 }
 
 #[tokio::test]
+async fn test_webhook_actions_use_isolated_retry_configs() {
+    let mut no_retry_server = mockito::Server::new_async().await;
+    let mut retried_server = mockito::Server::new_async().await;
+
+    let no_retry_action = ActionBuilder::new("test_webhook_no_retry")
+        .webhook_config(&no_retry_server.url())
+        .retry_policy(HttpRetryConfig {
+            max_retry: 0,
+            initial_backoff_ms: std::time::Duration::from_millis(1),
+            ..Default::default()
+        })
+        .build();
+    let retried_action = ActionBuilder::new("test_webhook_retried")
+        .webhook_config(&retried_server.url())
+        .retry_policy(HttpRetryConfig {
+            max_retry: 2,
+            initial_backoff_ms: std::time::Duration::from_millis(1),
+            ..Default::default()
+        })
+        .build();
+
+    // Each action's own policy governs its retries: 503 exhausts `max_retry: 0`
+    // after one attempt and `max_retry: 2` after three.
+    let no_retry_mock = no_retry_server
+        .mock("POST", "/")
+        .with_status(503)
+        .with_body("Service Unavailable")
+        .expect(1)
+        .create_async()
+        .await;
+    let retried_mock = retried_server
+        .mock("POST", "/")
+        .with_status(503)
+        .with_body("Service Unavailable")
+        .expect(3)
+        .create_async()
+        .await;
+
+    let base_http_config = BaseHttpClientConfig::default();
+    let actions = Arc::new(
+        vec![no_retry_action, retried_action]
+            .into_iter()
+            .map(|n| (n.name.clone(), n))
+            .collect(),
+    );
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
+
+    for (action_name, monitor_id, block_number) in
+        [("test_webhook_no_retry", 5, 404), ("test_webhook_retried", 6, 505)]
+    {
+        let monitor_match = MonitorMatch::builder(
+            monitor_id,
+            "Test Monitor".to_string(),
+            action_name.to_string(),
+            block_number,
+            Default::default(),
+        )
+        .transaction_match(json!({}))
+        .decoded_call(None)
+        .build();
+
+        let result = action_dispatcher.execute(ActionPayload::Single(monitor_match)).await;
+        assert!(result.is_err(), "{action_name} should fail on 503");
+    }
+
+    no_retry_mock.assert();
+    retried_mock.assert();
+}
+
+#[tokio::test]
 async fn test_failure_with_invalid_url() {
     // Port 1 is reserved, guaranteeing connection refusal without a mock server.
     let mock_discord_action = ActionBuilder::new("test_invalid_url")

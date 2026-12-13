@@ -5,6 +5,7 @@
 //! mutability or locking is needed.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use argus_core::config::{BaseHttpClientConfig, HttpRetryConfig};
 use reqwest::Client as ReqwestClient;
@@ -24,7 +25,7 @@ pub enum HttpClientError {
 /// A pool for managing and reusing HTTP clients, keyed by `HttpRetryConfig`
 /// so that different retry strategies result in different, isolated clients.
 pub struct HttpClientPool {
-    clients: HashMap<HttpRetryConfig, ClientWithMiddleware>,
+    clients: HashMap<HttpRetryConfig, Arc<ClientWithMiddleware>>,
     base_client_config: BaseHttpClientConfig,
 }
 
@@ -42,9 +43,9 @@ impl HttpClientPool {
     pub fn get_or_create(
         &mut self,
         retry_config: &HttpRetryConfig,
-    ) -> Result<ClientWithMiddleware, HttpClientError> {
+    ) -> Result<Arc<ClientWithMiddleware>, HttpClientError> {
         if let Some(client) = self.clients.get(retry_config) {
-            return Ok(client.clone());
+            return Ok(Arc::clone(client));
         }
 
         let base_client = ReqwestClient::builder()
@@ -53,8 +54,8 @@ impl HttpClientPool {
             .connect_timeout(self.base_client_config.connect_timeout)
             .build()?;
 
-        let new_client = create_retryable_http_client(retry_config, base_client);
-        self.clients.insert(retry_config.clone(), new_client.clone());
+        let new_client = Arc::new(create_retryable_http_client(retry_config, base_client));
+        self.clients.insert(retry_config.clone(), Arc::clone(&new_client));
 
         Ok(new_client)
     }
@@ -83,9 +84,10 @@ mod tests {
         let mut pool = create_pool();
         let retry_config = HttpRetryConfig::default();
 
-        pool.get_or_create(&retry_config).unwrap();
-        pool.get_or_create(&retry_config).unwrap();
+        let c1 = pool.get_or_create(&retry_config).unwrap();
+        let c2 = pool.get_or_create(&retry_config).unwrap();
 
+        assert!(Arc::ptr_eq(&c1, &c2), "Identical configs should return the same client");
         assert_eq!(pool.clients.len(), 1, "Identical configs should share one client");
     }
 
@@ -95,11 +97,13 @@ mod tests {
         let config_1 = HttpRetryConfig::default();
         let config_2 = HttpRetryConfig { max_retry: 5, ..Default::default() };
 
-        pool.get_or_create(&config_1).unwrap();
-        pool.get_or_create(&config_2).unwrap();
+        let c1 = pool.get_or_create(&config_1).unwrap();
+        let c2 = pool.get_or_create(&config_2).unwrap();
         // Re-fetching the first config must not create a third client.
-        pool.get_or_create(&config_1).unwrap();
+        let c1_refetched = pool.get_or_create(&config_1).unwrap();
 
+        assert!(!Arc::ptr_eq(&c1, &c2), "Different configs should get distinct clients");
+        assert!(Arc::ptr_eq(&c1, &c1_refetched), "Re-fetching a config should reuse its client");
         assert_eq!(pool.clients.len(), 2, "Different configs should get distinct clients");
     }
 }

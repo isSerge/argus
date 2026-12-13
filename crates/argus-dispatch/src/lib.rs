@@ -157,7 +157,7 @@ impl ActionDispatcher {
                     let http_client = client_pool.get_or_create(&components.retry_policy)?;
                     ActionType::Webhook(Box::new(WebhookAction::try_new(
                         components,
-                        Arc::new(http_client),
+                        http_client,
                         template_service.clone(),
                     )?))
                 }

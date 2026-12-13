@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::{
-    BaseHttpClientConfig, HttpRetryConfig, OutboxConfig, RhaiConfig, RpcRetryConfig, ServerConfig,
+    BaseHttpClientConfig, OutboxConfig, RhaiConfig, RpcRetryConfig, ServerConfig,
     deserialize_duration_from_ms, deserialize_duration_from_ms_opt,
     deserialize_duration_from_seconds, deserialize_urls, env_expansion,
     initial_start_block::InitialStartBlock,
@@ -69,11 +69,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub rpc_retry_config: RpcRetryConfig,
 
-    /// Configuration for HTTP client retry policies.
-    #[serde(default)]
-    pub http_retry_config: HttpRetryConfig,
-
-    /// Configuration for the base HTTP client.
+    /// Shared HTTP client settings reused by all network-facing components.
     #[serde(default)]
     pub http_base_config: BaseHttpClientConfig,
 

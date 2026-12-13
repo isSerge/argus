@@ -7,7 +7,7 @@ use argus_core::{
     models::monitor_match::MonitorMatch,
     persistence::{
         error::PersistenceError,
-        traits::{AppRepository, KeyValueStore},
+        traits::{KeyValueStore, OutboxRepository},
     },
     providers::traits::{DataSource, DataSourceError},
 };
@@ -256,7 +256,7 @@ fn print_summary_report(
 ///
 /// A `Result` containing a vector of all `MonitorMatch`es found during the run,
 /// or a `DryRunError`.
-async fn run_dry_run_loop<T: KeyValueStore + AppRepository>(
+async fn run_dry_run_loop<T: KeyValueStore + OutboxRepository>(
     from_block: u64,
     to_block: u64,
     data_source: Box<dyn DataSource>,

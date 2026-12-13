@@ -123,7 +123,7 @@ mod tests {
             monitor_match::{LogDetails, MonitorMatch},
             notification::NotificationMessage,
         },
-        persistence::traits::{AppRepository, KeyValueStore},
+        persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
         test_utils::ActionBuilder,
     };
     use serde::{Deserialize, Serialize};

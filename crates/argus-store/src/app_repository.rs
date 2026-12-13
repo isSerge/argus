@@ -1,4 +1,6 @@
-//! Implementation of the AppRepository trait for SqliteStateRepository
+//! Implementations of the `AppRepository` and `OutboxRepository` traits for
+//! `SqliteStateRepository`. Outbox batches are chunked to respect SQLite's
+//! bind-variable limit and deduplicated by idempotency key.
 
 use alloy::primitives::B256;
 use argus_core::{
@@ -10,7 +12,7 @@ use argus_core::{
     },
     persistence::{
         error::PersistenceError,
-        traits::{AppRepository, OutboxItem},
+        traits::{AppRepository, OutboxItem, OutboxRepository},
     },
 };
 use async_trait::async_trait;
@@ -942,7 +944,10 @@ impl AppRepository for SqliteStateRepository {
         );
         Ok(monitors)
     }
+}
 
+#[async_trait]
+impl OutboxRepository for SqliteStateRepository {
     async fn enqueue_outbox_batch(
         &self,
         items: Vec<(String, ActionPayload)>,

@@ -10,7 +10,7 @@ use argus_core::{
     },
     persistence::{
         error::PersistenceError,
-        traits::{AppRepository, KeyValueStore},
+        traits::{KeyValueStore, OutboxRepository},
     },
 };
 use argus_dispatch::{ActionPayload, error::ActionDispatcherError};
@@ -22,9 +22,12 @@ use tokio::sync::Mutex;
 /// notification policies (throttling, aggregation, etc.) and enqueuing
 /// notifications to the Outbox for delivery by the OutboxProcessor
 #[derive(Debug)]
-pub struct AlertManager<T: KeyValueStore> {
-    /// The state repository for storing alert states
-    state_repository: Arc<T>,
+pub struct AlertManager<K: KeyValueStore, O: OutboxRepository = K> {
+    /// Backing store for throttle/aggregation state: restored at construction, persisted in `sync_states_to_db`
+    kv_store: Arc<K>,
+
+    /// Receives notification writes; alerts are never delivered directly through it
+    outbox_repo: Arc<O>,
 
     /// A map of action names to their loaded and validated configurations.
     actions: Arc<HashMap<String, ActionConfig>>,
@@ -50,23 +53,33 @@ pub enum AlertManagerError {
     ActionDispatcherError(#[from] ActionDispatcherError),
 
     /// Error occurred in the state repository
+    // TODO: funnels failures from both `kv_store` and `outbox_repo`; split into per-store variants (e.g. `KvStoreError` / `OutboxEnqueueError`) to align with the separated trait boundary.
     #[error("State repository error: {0}")]
     StateRepositoryError(#[from] PersistenceError),
 }
 
-impl<T: KeyValueStore + AppRepository> AlertManager<T> {
-    /// Creates a new AlertManager instance
+impl<T: KeyValueStore + OutboxRepository> AlertManager<T, T> {
+    /// Creates an AlertManager backed by one store serving as both its KV store and its outbox
     pub async fn new(
-        state_repository: Arc<T>,
+        repo: Arc<T>,
+        actions: Arc<HashMap<String, ActionConfig>>,
+    ) -> Result<Self, AlertManagerError> {
+        Self::with_stores(repo.clone(), repo, actions).await
+    }
+}
+
+impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
+    async fn with_stores(
+        kv_store: Arc<K>,
+        outbox_repo: Arc<O>,
         actions: Arc<HashMap<String, ActionConfig>>,
     ) -> Result<Self, AlertManagerError> {
         let throttle_states = DashMap::new();
         let aggregation_states = DashMap::new();
 
-        // 1. Load Throttle states from SQLite
-        let saved_throttles = state_repository
-            .get_all_json_states_by_prefix::<ThrottleState>("throttle_state:")
-            .await?;
+        // States must be restored before any event can be evaluated.
+        let saved_throttles =
+            kv_store.get_all_json_states_by_prefix::<ThrottleState>("throttle_state:").await?;
 
         for (key, state) in saved_throttles {
             if let Some(action_name) = key.strip_prefix("throttle_state:") {
@@ -76,8 +89,7 @@ impl<T: KeyValueStore + AppRepository> AlertManager<T> {
             }
         }
 
-        // 2. Load Aggregation states from SQLite
-        let saved_aggs = state_repository
+        let saved_aggs = kv_store
             .get_all_json_states_by_prefix::<AggregationState>("aggregation_state:")
             .await?;
 
@@ -90,7 +102,8 @@ impl<T: KeyValueStore + AppRepository> AlertManager<T> {
         }
 
         Ok(Self {
-            state_repository,
+            kv_store,
+            outbox_repo,
             actions,
             action_locks: DashMap::new(),
             generated_alerts: DashMap::new(),
@@ -175,7 +188,7 @@ impl<T: KeyValueStore + AppRepository> AlertManager<T> {
         }
 
         // Batch enqueue
-        self.state_repository.enqueue_outbox_batch(items).await?;
+        self.outbox_repo.enqueue_outbox_batch(items).await?;
 
         // Only after successful persistence do we update stats for dry-run visibility
         for name in action_names {
@@ -348,12 +361,12 @@ impl<T: KeyValueStore + AppRepository> AlertManager<T> {
 
         for (action_name, state) in throttles {
             let key = format!("throttle_state:{}", action_name);
-            self.state_repository.set_json_state(&key, &state).await?;
+            self.kv_store.set_json_state(&key, &state).await?;
         }
 
         for (action_name, state) in aggs {
             let key = format!("aggregation_state:{}", action_name);
-            self.state_repository.set_json_state(&key, &state).await?;
+            self.kv_store.set_json_state(&key, &state).await?;
         }
 
         Ok(())
@@ -398,15 +411,14 @@ impl<T: KeyValueStore + AppRepository> AlertManager<T> {
 
 #[cfg(test)]
 mod tests {
-    use alloy::primitives::{Address, B256, TxHash};
+    use alloy::primitives::{Address, TxHash};
     use argus_core::{
         models::{
-            ActionId, NetworkId, NotificationMessage,
+            NotificationMessage,
             action::{AggregationPolicy, ThrottlePolicy},
-            monitor::MonitorConfig,
             monitor_match::LogDetails,
         },
-        persistence::traits::{AppRepository, MockAppRepository, MockKeyValueStore},
+        persistence::traits::{MockKeyValueStore, MockOutboxRepository},
         test_utils::ActionBuilder,
     };
     use chrono::Utc;
@@ -414,233 +426,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    // TODO: AlertManager only calls `enqueue_outbox_batch` on `AppRepository`;
-    // split its storage bound (narrow `OutboxSink` trait or separate KV/repo params) to delete `CombinedMock`.
-    #[derive(Debug)]
-    struct CombinedMock {
-        kv_mock: MockKeyValueStore,
-        repo_mock: MockAppRepository,
-    }
-
-    #[async_trait::async_trait]
-    impl KeyValueStore for CombinedMock {
-        async fn get_json_state<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
-            &self,
-            key: &str,
-        ) -> Result<Option<T>, PersistenceError> {
-            self.kv_mock.get_json_state(key).await
-        }
-
-        async fn set_json_state<T: serde::Serialize + Send + Sync + 'static>(
-            &self,
-            key: &str,
-            value: &T,
-        ) -> Result<(), PersistenceError> {
-            self.kv_mock.set_json_state(key, value).await
-        }
-
-        async fn get_all_json_states_by_prefix<
-            T: serde::de::DeserializeOwned + Send + Sync + 'static,
-        >(
-            &self,
-            prefix: &str,
-        ) -> Result<Vec<(String, T)>, PersistenceError> {
-            self.kv_mock.get_all_json_states_by_prefix(prefix).await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl AppRepository for CombinedMock {
-        async fn get_last_processed_block(
-            &self,
-            network_id: &NetworkId,
-        ) -> Result<Option<u64>, PersistenceError> {
-            self.repo_mock.get_last_processed_block(network_id).await
-        }
-
-        async fn get_last_processed_block_tip(
-            &self,
-            network_id: &NetworkId,
-        ) -> Result<Option<(u64, B256)>, PersistenceError> {
-            self.repo_mock.get_last_processed_block_tip(network_id).await
-        }
-
-        async fn set_last_processed_block(
-            &self,
-            network_id: &NetworkId,
-            block_number: u64,
-            block_hash: Option<B256>,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.set_last_processed_block(network_id, block_number, block_hash).await
-        }
-
-        async fn cleanup(&self) -> Result<(), PersistenceError> {
-            self.repo_mock.cleanup().await
-        }
-
-        async fn flush(&self) -> Result<(), PersistenceError> {
-            self.repo_mock.flush().await
-        }
-
-        async fn health_check(&self) -> Result<(), PersistenceError> {
-            self.repo_mock.health_check().await
-        }
-
-        async fn get_monitors(
-            &self,
-            network_id: &NetworkId,
-        ) -> Result<Vec<argus_core::models::monitor::Monitor>, PersistenceError> {
-            self.repo_mock.get_monitors(network_id).await
-        }
-
-        async fn get_monitor_by_id(
-            &self,
-            network_id: &NetworkId,
-            monitor_id: &str,
-        ) -> Result<Option<argus_core::models::monitor::Monitor>, PersistenceError> {
-            self.repo_mock.get_monitor_by_id(network_id, monitor_id).await
-        }
-
-        async fn add_monitors(
-            &self,
-            network_id: &NetworkId,
-            monitors: Vec<argus_core::models::monitor::MonitorConfig>,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.add_monitors(network_id, monitors).await
-        }
-
-        async fn clear_monitors(&self, network_id: &NetworkId) -> Result<(), PersistenceError> {
-            self.repo_mock.clear_monitors(network_id).await
-        }
-
-        async fn delete_monitor(
-            &self,
-            network_id: &NetworkId,
-            monitor_id: &str,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.delete_monitor(network_id, monitor_id).await
-        }
-
-        async fn update_monitor(
-            &self,
-            network_id: &NetworkId,
-            monitor_id: &str,
-            monitor: argus_core::models::monitor::MonitorConfig,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.update_monitor(network_id, monitor_id, monitor).await
-        }
-
-        async fn update_monitor_status(
-            &self,
-            network_id: &NetworkId,
-            monitor_id: &str,
-            status: argus_core::models::monitor::MonitorStatus,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.update_monitor_status(network_id, monitor_id, status).await
-        }
-
-        async fn create_abi(&self, name: &str, abi: &str) -> Result<(), PersistenceError> {
-            self.repo_mock.create_abi(name, abi).await
-        }
-
-        async fn get_abi(&self, name: &str) -> Result<Option<String>, PersistenceError> {
-            self.repo_mock.get_abi(name).await
-        }
-
-        async fn list_abis(&self) -> Result<Vec<String>, PersistenceError> {
-            self.repo_mock.list_abis().await
-        }
-
-        async fn delete_abi(&self, name: &str) -> Result<(), PersistenceError> {
-            self.repo_mock.delete_abi(name).await
-        }
-
-        async fn get_all_abis(&self) -> Result<Vec<(String, String)>, PersistenceError> {
-            self.repo_mock.get_all_abis().await
-        }
-
-        async fn get_actions(
-            &self,
-            network_id: &NetworkId,
-        ) -> Result<Vec<ActionConfig>, PersistenceError> {
-            self.repo_mock.get_actions(network_id).await
-        }
-
-        async fn get_action_by_id(
-            &self,
-            network_id: &NetworkId,
-            action_id: &ActionId,
-        ) -> Result<Option<ActionConfig>, PersistenceError> {
-            self.repo_mock.get_action_by_id(network_id, action_id).await
-        }
-
-        async fn get_action_by_name(
-            &self,
-            network_id: &NetworkId,
-            name: &str,
-        ) -> Result<Option<ActionConfig>, PersistenceError> {
-            self.repo_mock.get_action_by_name(network_id, name).await
-        }
-
-        async fn create_action(
-            &self,
-            network_id: &NetworkId,
-            action: ActionConfig,
-        ) -> Result<ActionConfig, PersistenceError> {
-            self.repo_mock.create_action(network_id, action).await
-        }
-
-        async fn clear_actions(&self, network_id: &NetworkId) -> Result<(), PersistenceError> {
-            self.repo_mock.clear_actions(network_id).await
-        }
-
-        async fn update_action(
-            &self,
-            network_id: &NetworkId,
-            action: ActionConfig,
-        ) -> Result<ActionConfig, PersistenceError> {
-            self.repo_mock.update_action(network_id, action).await
-        }
-
-        async fn delete_action(
-            &self,
-            network_id: &NetworkId,
-            action_id: &ActionId,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.delete_action(network_id, action_id).await
-        }
-
-        async fn get_monitors_by_action_id(
-            &self,
-            network_id: &NetworkId,
-            action_id: &ActionId,
-        ) -> Result<Vec<MonitorConfig>, PersistenceError> {
-            self.repo_mock.get_monitors_by_action_id(network_id, action_id).await
-        }
-
-        async fn enqueue_outbox_batch(
-            &self,
-            items: Vec<(String, ActionPayload)>,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.enqueue_outbox_batch(items).await
-        }
-
-        async fn get_pending_outbox(
-            &self,
-            limit: i64,
-        ) -> Result<Vec<argus_core::persistence::traits::OutboxItem>, PersistenceError> {
-            self.repo_mock.get_pending_outbox(limit).await
-        }
-
-        async fn delete_outbox_items_batch(&self, ids: &[i64]) -> Result<(), PersistenceError> {
-            self.repo_mock.delete_outbox_items_batch(ids).await
-        }
-
-        async fn increment_outbox_retries(&self, id: i64) -> Result<(), PersistenceError> {
-            self.repo_mock.increment_outbox_retries(id).await
-        }
-    }
 
     fn create_monitor_match(action_name: String) -> MonitorMatch {
         MonitorMatch::builder(1, "Test Monitor".to_string(), action_name, 123, TxHash::default())
@@ -677,11 +462,12 @@ mod tests {
     async fn create_alert_manager(
         actions: HashMap<String, ActionConfig>,
         kv_mock: MockKeyValueStore,
-        repo_mock: MockAppRepository,
-    ) -> AlertManager<CombinedMock> {
-        let combined_state_mock = Arc::new(CombinedMock { kv_mock, repo_mock });
+        repo_mock: MockOutboxRepository,
+    ) -> AlertManager<MockKeyValueStore, MockOutboxRepository> {
         let actions_arc = Arc::new(actions);
-        AlertManager::new(combined_state_mock, actions_arc).await.unwrap()
+        AlertManager::with_stores(Arc::new(kv_mock), Arc::new(repo_mock), actions_arc)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -690,7 +476,7 @@ mod tests {
         let actions = HashMap::new(); // Empty actions map
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
         let monitor_match = create_monitor_match("NonExistentAction".to_string());
 
@@ -710,9 +496,10 @@ mod tests {
         actions.insert(action_name.to_string(), action_config);
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let mut repo_mock = MockAppRepository::new();
+        let mut repo_mock = MockOutboxRepository::new();
 
         // Expect enqueue_outbox_batch to be called
+        // TODO: add `.withf(...)` assertions on enqueued `(action_name, ActionPayload)` items (especially the aggregated payload) to pin the producer contract to `OutboxProcessor` (also at ~564, ~611, ~843).
         repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| Ok(()));
 
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
@@ -735,7 +522,7 @@ mod tests {
 
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let mut repo_mock = MockAppRepository::new();
+        let mut repo_mock = MockOutboxRepository::new();
 
         // Expect enqueue_outbox_batch to FAIL
         repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| {
@@ -773,7 +560,7 @@ mod tests {
 
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let mut repo_mock = MockAppRepository::new();
+        let mut repo_mock = MockOutboxRepository::new();
 
         // Expect enqueue_outbox_batch to be called
         repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| Ok(()));
@@ -822,7 +609,7 @@ mod tests {
             .with(eq("aggregation_state:"))
             .returning(|_| Ok(vec![]));
 
-        let mut repo_mock = MockAppRepository::new();
+        let mut repo_mock = MockOutboxRepository::new();
         repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| Ok(()));
 
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
@@ -840,7 +627,7 @@ mod tests {
         // If the database fails during initialization, AlertManager should propagate
         // the error
         let mut kv_mock = MockKeyValueStore::new();
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
 
         kv_mock
             .expect_get_all_json_states_by_prefix::<ThrottleState>()
@@ -849,9 +636,9 @@ mod tests {
             .returning(|_| Err(PersistenceError::OperationFailed("DB Offline".to_string())));
 
         let actions = Arc::new(HashMap::new());
-        let combined_mock = Arc::new(CombinedMock { kv_mock, repo_mock });
 
-        let result = AlertManager::new(combined_mock, actions).await;
+        let result =
+            AlertManager::with_stores(Arc::new(kv_mock), Arc::new(repo_mock), actions).await;
 
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), AlertManagerError::StateRepositoryError(_)));
@@ -878,7 +665,7 @@ mod tests {
 
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
         let monitor_match = create_monitor_match(action_name.clone());
 
@@ -933,7 +720,7 @@ mod tests {
                 )])
             });
 
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
 
         // Add a second, distinct match (different tx hash -> distinct id).
@@ -984,7 +771,7 @@ mod tests {
 
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
 
         // `create_monitor_match` builds an identical deterministic id each call,
@@ -1054,7 +841,7 @@ mod tests {
             .returning(|_, _| Ok(()));
 
         // Expect enqueue_outbox_batch to be called once for the aggregated payload
-        let mut repo_mock = MockAppRepository::new();
+        let mut repo_mock = MockOutboxRepository::new();
         repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| Ok(()));
 
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
@@ -1071,7 +858,7 @@ mod tests {
         // Arrange
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
         let alert_manager = create_alert_manager(HashMap::new(), kv_mock, repo_mock).await;
         let action1_name = "action1";
         let action2_name = "action2";
@@ -1095,7 +882,7 @@ mod tests {
             ActionBuilder::new("Test Action").kafka_config("kafka:9092", "test_topic").build();
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
-        let repo_mock = MockAppRepository::new();
+        let repo_mock = MockOutboxRepository::new();
 
         let mut actions = HashMap::new();
 

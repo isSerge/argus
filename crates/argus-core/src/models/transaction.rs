@@ -138,6 +138,12 @@ impl From<AnyRpcTransaction> for Transaction {
     }
 }
 
+impl From<Transaction> for AnyRpcTransaction {
+    fn from(tx: Transaction) -> Self {
+        tx.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloy::{

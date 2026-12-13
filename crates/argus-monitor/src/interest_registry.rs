@@ -131,7 +131,7 @@ impl InterestRegistryBuilder {
 #[cfg(test)]
 mod tests {
     use alloy::primitives::{address, b256};
-    use argus_abi::test_utils::{create_test_abi_service, erc20_abi_json};
+    use argus_abi::{create_test_abi_service, erc20_abi_json};
     use argus_core::{models::monitor::Monitor, test_utils::LogBuilder};
     use argus_rhai::ScriptAnalysis;
 

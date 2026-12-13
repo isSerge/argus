@@ -918,6 +918,7 @@ name = "argus-abi"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "argus-core",
  "dashmap",
  "hex",
  "serde",
@@ -1002,7 +1003,6 @@ dependencies = [
  "argus-monitor",
  "argus-providers",
  "argus-rhai",
- "argus-store",
  "async-trait",
  "bitflags 2.9.4",
  "chrono",

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use argus_abi::test_utils::{create_test_abi_service, erc20_abi_json};
+use argus_abi::{create_test_abi_service, erc20_abi_json};
 use argus_core::{config::RhaiConfig, models::monitor::Monitor};
 
 use crate::{manager::MonitorManager, test_utils::RhaiCompiler};

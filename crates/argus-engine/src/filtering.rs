@@ -706,10 +706,7 @@ mod tests {
         primitives::{Address, B256, Bytes, U256, address, b256},
         sol_types::SolValue,
     };
-    use argus_abi::{
-        AbiService,
-        test_utils::{create_test_abi_service, erc20_abi_json},
-    };
+    use argus_abi::{AbiService, create_test_abi_service, erc20_abi_json};
     use argus_core::{
         config::RhaiConfig,
         models::{

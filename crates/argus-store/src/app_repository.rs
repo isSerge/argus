@@ -235,35 +235,6 @@ impl AppRepository for SqliteStateRepository {
         .map(|_| ())
     }
 
-    /// Saves emergency state during shutdown (e.g., partial progress).
-    #[tracing::instrument(skip(self), level = "debug")]
-    async fn save_emergency_state(
-        &self,
-        network_id: &NetworkId,
-        block_number: u64,
-        note: &str,
-    ) -> Result<(), PersistenceError> {
-        tracing::warn!(
-            network_id = %network_id,
-            block_number = %block_number,
-            note = %note,
-            "Saving emergency state during shutdown."
-        );
-
-        // Save the current state and flush to ensure it's persisted
-        self.set_last_processed_block(network_id, block_number, None).await?;
-        self.flush().await?;
-
-        tracing::info!(
-            network_id = %network_id,
-            block_number = %block_number,
-            note = %note,
-            "Emergency state saved and flushed successfully."
-        );
-
-        Ok(())
-    }
-
     // Monitor management operations
 
     /// Retrieves all monitors for a specific network.

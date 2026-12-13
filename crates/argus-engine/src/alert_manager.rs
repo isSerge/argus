@@ -486,15 +486,6 @@ mod tests {
             self.repo_mock.health_check().await
         }
 
-        async fn save_emergency_state(
-            &self,
-            network_id: &NetworkId,
-            block_number: u64,
-            note: &str,
-        ) -> Result<(), PersistenceError> {
-            self.repo_mock.save_emergency_state(network_id, block_number, note).await
-        }
-
         async fn get_monitors(
             &self,
             network_id: &NetworkId,

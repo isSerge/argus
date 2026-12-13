@@ -6,7 +6,7 @@ use argus_core::{
     models::{
         NetworkId, action::ActionConfig, monitor::MonitorConfig, monitor_match::MonitorMatch,
     },
-    persistence::traits::{AppRepository, OutboxRepository},
+    persistence::{AppRepository, OutboxRepository},
     test_utils::ActionBuilder,
 };
 use argus_store::SqliteStateRepository;

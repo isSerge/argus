@@ -6,14 +6,8 @@ use argus_core::config::{HttpRetryConfig, JitterSetting};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_retry::{Jitter, RetryTransientMiddleware, policies::ExponentialBackoff};
 
-/// Creates a retryable HTTP client with middleware for a single URL
-///
-/// # Parameters:
-/// - `config`: Configuration for retry policies
-/// - `base_client`: The base HTTP client to use
-///
-/// # Returns
-/// A `ClientWithMiddleware` that includes retry capabilities
+/// Retries transient failures with backoff, preserving caller-supplied base
+/// client configuration.
 pub(crate) fn create_retryable_http_client(
     config: &HttpRetryConfig,
     base_client: reqwest::Client,

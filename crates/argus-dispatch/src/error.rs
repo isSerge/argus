@@ -74,9 +74,8 @@ mod tests {
 
         let source = std::error::Error::source(&wrapped)
             .expect("HttpClientError should be the source of ActionDispatcherError");
-        let inner = source
-            .source()
-            .expect("HttpClientBuildError should be the source of HttpClientError");
+        let inner =
+            source.source().expect("HttpClientBuildError should be the source of HttpClientError");
         assert!(
             inner.downcast_ref::<reqwest::Error>().is_some(),
             "innermost source should downcast to reqwest::Error"

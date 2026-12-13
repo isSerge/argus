@@ -70,14 +70,8 @@ pub struct ActionDispatcher {
 }
 
 impl ActionDispatcher {
-    /// Creates a new `ActionDispatcher` instance.
-    ///
-    /// # Arguments
-    ///
-    /// * `actions` - A vector of `ActionConfig` loaded and validated at
-    ///   application startup.
-    /// * `base_http_config` - Configuration for the base HTTP clients used by
-    ///   webhook actions.
+    /// Creates an `ActionDispatcher`; actions whose publisher fails to build
+    /// are logged and skipped.
     pub async fn new(
         action_configs: Arc<HashMap<String, ActionConfig>>,
         base_http_config: BaseHttpClientConfig,

@@ -498,10 +498,7 @@ async fn test_webhook_actions_use_isolated_retry_configs() {
 
     let base_http_config = BaseHttpClientConfig::default();
     let actions = Arc::new(
-        vec![no_retry_action, retried_action]
-            .into_iter()
-            .map(|n| (n.name.clone(), n))
-            .collect(),
+        vec![no_retry_action, retried_action].into_iter().map(|n| (n.name.clone(), n)).collect(),
     );
     let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 

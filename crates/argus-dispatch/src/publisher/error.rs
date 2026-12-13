@@ -1,16 +1,6 @@
 /// Error types for event publishers.
 #[derive(Debug, thiserror::Error)]
 pub enum PublisherError {
-    /// Kafka error
-    #[cfg(feature = "kafka")]
-    #[error("Kafka error: {0}")]
-    Kafka(#[from] rdkafka::error::KafkaError),
-
-    /// RabbitMQ error
-    #[cfg(feature = "rabbitmq")]
-    #[error("RabbitMQ error: {0}")]
-    Lapin(#[from] lapin::Error),
-
     /// NATS IO error for credentials loading.
     #[cfg(feature = "nats")]
     #[error("NATS credentials error: {0}")]

@@ -398,7 +398,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
                 Err(e) => tracing::error!("Failed to perform final outbox drain: {}", e),
             }
 
-            // Flush/Close Network Connections (Kafka, NATS, etc.)
+            // Flush/Close Network Connections (NATS, etc.)
             self.action_dispatcher.shutdown().await;
 
             if let Err(e) = self.state.flush().await {

@@ -3,7 +3,7 @@
 //! The Action Dispatcher is responsible for managing and executing various
 //! types of actions based on pre-loaded configurations. It supports actions
 //! such as webhook notifications, standard output logging, and message
-//! publishing to systems like Kafka, RabbitMQ, etc.
+//! publishing to systems like NATS.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -28,12 +28,8 @@ mod webhook;
 use action_type::ActionType;
 pub use argus_core::action_dispatcher::ActionPayload;
 use error::ActionDispatcherError;
-#[cfg(feature = "kafka")]
-use publisher::KafkaEventPublisher;
 #[cfg(feature = "nats")]
 use publisher::NatsEventPublisher;
-#[cfg(feature = "rabbitmq")]
-use publisher::RabbitMqEventPublisher;
 use stdout::StdoutAction;
 use template::TemplateService;
 use tokio::sync::mpsc;
@@ -82,42 +78,6 @@ impl ActionDispatcher {
 
         for (name, config) in action_configs.iter() {
             let action: ActionType = match &config.config {
-                // Kafka publisher action
-                #[cfg(feature = "kafka")]
-                ActionTypeConfig::Kafka(c) => {
-                    let publisher = match KafkaEventPublisher::from_config(c) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            tracing::error!(
-                                action_name = name,
-                                error = ?e,
-                                "Failed to create Kafka publisher"
-                            );
-                            continue;
-                        }
-                    };
-
-                    ActionType::Kafka(publisher)
-                }
-
-                // RabbitMQ publisher action
-                #[cfg(feature = "rabbitmq")]
-                ActionTypeConfig::RabbitMq(c) => {
-                    let publisher = match RabbitMqEventPublisher::from_config(c).await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            tracing::error!(
-                                action_name = name,
-                                error = ?e,
-                                "Failed to create RabbitMQ publisher"
-                            );
-                            continue;
-                        }
-                    };
-
-                    ActionType::RabbitMq(publisher)
-                }
-
                 // NATS publisher action
                 #[cfg(feature = "nats")]
                 ActionTypeConfig::Nats(c) => {
@@ -156,9 +116,9 @@ impl ActionDispatcher {
                     )?))
                 }
 
-                // With all broker features the match above is exhaustive, so a new
+                // With the `nats` feature enabled the match above is exhaustive, so a new
                 // `ActionTypeConfig` variant fails `--all-features` builds.
-                #[cfg(not(all(feature = "kafka", feature = "rabbitmq", feature = "nats")))]
+                #[cfg(not(feature = "nats"))]
                 _ => {
                     return Err(ActionDispatcherError::ConfigError(format!(
                         "Action '{}' uses a type that is not compiled into this build (feature \
@@ -389,16 +349,14 @@ mod tests {
         service.shutdown().await; // must not panic
     }
 
-    /// When all publisher features are disabled the catch-all arm returns an
+    /// When the `nats` feature is disabled the catch-all arm returns an
     /// error instead of silently skipping the unsupported action type.
-    ///
-    /// This test is only meaningful when none of kafka/rabbitmq/nats is
-    /// compiled in, so it is gated accordingly.
-    #[cfg(not(any(feature = "kafka", feature = "rabbitmq", feature = "nats")))]
+    #[cfg(not(feature = "nats"))]
     #[tokio::test]
     async fn test_unsupported_action_type_returns_error() {
-        let action_config =
-            ActionBuilder::new("kafka_action").kafka_config("localhost:9092", "test-topic").build();
+        let action_config = ActionBuilder::new("nats_action")
+            .nats_config("nats://localhost:4222", "test-subject")
+            .build();
         let configs = Arc::new(
             [(action_config.name.clone(), action_config)].into_iter().collect::<HashMap<_, _>>(),
         );
@@ -408,7 +366,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(ActionDispatcherError::ConfigError(ref msg))
-                if msg.contains("kafka_action") && msg.contains("feature flag disabled")
+                if msg.contains("nats_action") && msg.contains("feature flag disabled")
         ));
     }
 }

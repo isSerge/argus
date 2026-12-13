@@ -1,16 +1,12 @@
 //! This module defines the data structures for action configurations.
 
-mod kafka;
 mod nats;
 mod policies;
-mod rabbitmq;
 mod stdout;
 mod webhook;
 
-pub use kafka::{KafkaConfig, KafkaProducerConfig, KafkaSecurityConfig};
 pub use nats::{NatsConfig, NatsCredentials};
 pub use policies::{ActionPolicy, AggregationPolicy, ThrottlePolicy};
-pub use rabbitmq::RabbitMqConfig;
 use serde::{Deserialize, Serialize};
 pub use stdout::StdoutConfig;
 use thiserror::Error;
@@ -35,10 +31,6 @@ pub enum ActionTypeConfig {
     Telegram(TelegramConfig),
     /// A stdout notification.
     Stdout(StdoutConfig),
-    /// A Kafka event publisher.
-    Kafka(KafkaConfig),
-    /// A RabbitMQ event publisher.
-    RabbitMq(RabbitMqConfig),
     /// A NATS event publisher.
     Nats(NatsConfig),
 }
@@ -65,22 +57,6 @@ pub enum ActionTypeConfigError {
     /// Error for invalid Slack webhook URL.
     #[error("Invalid Slack URL: must be a valid Slack webhook URL.")]
     InvalidSlackUrl,
-
-    /// Error for empty Kafka publisher topic.
-    #[error("Event publisher topic cannot be empty.")]
-    EmptyKafkaTopic,
-
-    /// Error for empty Kafka publisher brokers.
-    #[error("Event publisher brokers cannot be empty.")]
-    EmptyKafkaBrokers,
-
-    /// Error for empty RabbitMQ URI.
-    #[error("RabbitMQ URI cannot be empty.")]
-    EmptyRabbitMqUri,
-
-    /// Error for empty RabbitMQ exchange.
-    #[error("RabbitMQ exchange cannot be empty.")]
-    EmptyRabbitMqExchange,
 
     /// Error for empty NATS server URLs.
     #[error("NATS server URLs cannot be empty.")]
@@ -128,32 +104,6 @@ impl ActionTypeConfig {
             }
             // Standard output Action requires no validation.
             ActionTypeConfig::Stdout(_) => Ok(()),
-
-            // Kafka publisher validation.
-            ActionTypeConfig::Kafka(config) => {
-                if config.topic.is_empty() {
-                    return Err(ActionTypeConfigError::EmptyKafkaTopic);
-                }
-
-                if config.brokers.is_empty() {
-                    return Err(ActionTypeConfigError::EmptyKafkaBrokers);
-                }
-
-                Ok(())
-            }
-
-            // RabbitMQ publisher validation.
-            ActionTypeConfig::RabbitMq(config) => {
-                if config.uri.is_empty() {
-                    return Err(ActionTypeConfigError::EmptyRabbitMqUri);
-                }
-
-                if config.exchange.is_empty() {
-                    return Err(ActionTypeConfigError::EmptyRabbitMqExchange);
-                }
-
-                Ok(())
-            }
 
             // NATS publisher validation.
             ActionTypeConfig::Nats(config) => {
@@ -348,74 +298,6 @@ mod tests {
     fn test_validate_stdout_ok() {
         let config = ActionTypeConfig::Stdout(StdoutConfig { message: None });
         assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_validate_kafka_ok() {
-        let config = ActionTypeConfig::Kafka(KafkaConfig {
-            brokers: "localhost:9092, localhost:9093".to_string(),
-            topic: "test_topic".to_string(),
-            ..Default::default()
-        });
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_validate_kafka_empty_topic() {
-        let config = ActionTypeConfig::Kafka(KafkaConfig {
-            brokers: "localhost:9092, localhost:9093".to_string(),
-            topic: "".to_string(),
-            ..Default::default()
-        });
-        let result = config.validate();
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ActionTypeConfigError::EmptyKafkaTopic));
-    }
-
-    #[test]
-    fn test_validate_kafka_empty_brokers() {
-        let config = ActionTypeConfig::Kafka(KafkaConfig {
-            brokers: "".to_string(),
-            topic: "test_topic".to_string(),
-            ..Default::default()
-        });
-        let result = config.validate();
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ActionTypeConfigError::EmptyKafkaBrokers));
-    }
-
-    #[test]
-    fn test_validate_rabbitmq_ok() {
-        let config = ActionTypeConfig::RabbitMq(RabbitMqConfig {
-            uri: "amqp://guest:guest@localhost:5672/%2f".to_string(),
-            exchange: "test_exchange".to_string(),
-            ..Default::default()
-        });
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_validate_rabbitmq_empty_uri() {
-        let config = ActionTypeConfig::RabbitMq(RabbitMqConfig {
-            uri: "".to_string(),
-            exchange: "test_exchange".to_string(),
-            ..Default::default()
-        });
-        let result = config.validate();
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ActionTypeConfigError::EmptyRabbitMqUri));
-    }
-
-    #[test]
-    fn test_validate_rabbitmq_empty_exchange() {
-        let config = ActionTypeConfig::RabbitMq(RabbitMqConfig {
-            uri: "amqp://guest:guest@localhost:5672/%2f".to_string(),
-            exchange: "".to_string(),
-            ..Default::default()
-        });
-        let result = config.validate();
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ActionTypeConfigError::EmptyRabbitMqExchange));
     }
 
     #[test]

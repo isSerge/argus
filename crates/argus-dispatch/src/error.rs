@@ -4,7 +4,7 @@ use omnihook::OmnihookError;
 use thiserror::Error;
 
 use crate::{
-    http_client::HttpClientPoolError, publisher::PublisherError, template::TemplateServiceError,
+    http_client::HttpClientError, publisher::PublisherError, template::TemplateServiceError,
 };
 
 /// Defines the possible errors that can occur within the notification service.
@@ -32,8 +32,8 @@ pub enum ActionDispatcherError {
     InternalError(String),
 
     /// An error originating from the HTTP client pool.
-    #[error("HTTP client error")]
-    HttpClientError(#[from] HttpClientPoolError),
+    #[error("HTTP client error: {0}")]
+    HttpClientError(#[from] HttpClientError),
 
     /// An error from the underlying `reqwest` or `reqwest_middleware`
     /// libraries.
@@ -51,4 +51,34 @@ pub enum ActionDispatcherError {
     /// An error from the `omnihook` webhook client.
     #[error("Webhook error: {0}")]
     Webhook(#[from] OmnihookError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The inner `reqwest` build error must survive the `#[from]` chain both
+    /// as rendered text and as a downcastable innermost `source()`.
+    #[test]
+    fn http_client_error_preserves_inner_reqwest_cause() {
+        let err = reqwest::Client::builder().user_agent("\n").build().unwrap_err();
+        let inner_display = err.to_string();
+
+        let wrapped = ActionDispatcherError::HttpClientError(err.into());
+
+        let rendered = format!("{wrapped:#}");
+        assert!(
+            rendered.contains(&inner_display),
+            "rendered chain should contain the inner reqwest error, got: {rendered}"
+        );
+
+        let source = std::error::Error::source(&wrapped)
+            .expect("HttpClientError should be the source of ActionDispatcherError");
+        let inner =
+            source.source().expect("HttpClientBuildError should be the source of HttpClientError");
+        assert!(
+            inner.downcast_ref::<reqwest::Error>().is_some(),
+            "innermost source should downcast to reqwest::Error"
+        );
+    }
 }

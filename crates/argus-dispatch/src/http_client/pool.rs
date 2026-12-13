@@ -1,105 +1,63 @@
-//! A reusable, thread-safe pool for managing HTTP clients.
+//! A build-once pool for reusing HTTP clients keyed by retry configuration.
 //!
-//! This module provides a generic `HttpClientPool` that can be shared across
-//! the application to create and reuse HTTP clients with different
-//! configurations.
+//! Client creation is synchronous, and the pool is populated only during
+//! `ActionDispatcher::new` under exclusive `&mut self` access, so no interior
+//! mutability or locking is needed.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use argus_core::config::{BaseHttpClientConfig, HttpRetryConfig};
 use reqwest::Client as ReqwestClient;
 use reqwest_middleware::ClientWithMiddleware;
 use thiserror::Error;
-use tokio::sync::RwLock;
 
 use super::client::create_retryable_http_client;
 
 /// Errors that can occur within the `HttpClientPool`.
 #[derive(Debug, Error)]
-pub enum HttpClientPoolError {
+pub enum HttpClientError {
     /// An error occurred while building the underlying `reqwest::Client`.
     #[error("Failed to create HTTP client: {0}")]
-    HttpClientBuildError(String),
+    HttpClientBuildError(#[from] reqwest::Error),
 }
 
-/// A pool for managing and reusing HTTP clients for various services.
-///
-/// This struct provides a thread-safe way to create and access HTTP clients
-/// with specific retry policies. A single instance of this pool can be shared
-/// across the application. Services that need to make HTTP calls (e.g., a
-/// webhook action, an Etherscan client) can request a client from the pool,
-/// each with a specific `HttpRetryConfig`.
-///
-/// Clients are keyed by their `HttpRetryConfig` to ensure that different
-/// retry strategies result in different, isolated clients.
-pub struct HttpClientPool {
-    clients: Arc<RwLock<HashMap<HttpRetryConfig, Arc<ClientWithMiddleware>>>>,
+/// A pool for managing and reusing HTTP clients, keyed by `HttpRetryConfig`
+/// so that different retry strategies result in different, isolated clients.
+pub(crate) struct HttpClientPool {
+    clients: HashMap<HttpRetryConfig, Arc<ClientWithMiddleware>>,
     base_client_config: BaseHttpClientConfig,
 }
 
 impl HttpClientPool {
     /// Creates a new, empty `HttpClientPool`.
     pub fn new(base_client_config: BaseHttpClientConfig) -> Self {
-        Self { clients: Arc::new(RwLock::new(HashMap::new())), base_client_config }
+        Self { clients: HashMap::new(), base_client_config }
     }
 
     /// Gets an existing HTTP client from the pool or creates a new one if none
-    /// exists for the given retry policy.
+    /// exists for the given retry configuration.
     ///
-    /// This method ensures that only one client per `HttpRetryConfig` is
-    /// created and reused, which is essential for connection pooling and
-    /// performance. It uses a double-checked locking pattern to minimize
-    /// contention.
-    ///
-    /// # Arguments
-    /// * `retry_policy` - Configuration for the HTTP retry policy. This is used
-    ///   as the unique key for the client in the pool.
-    ///
-    /// # Returns
-    /// * `Result<Arc<ClientWithMiddleware>, HttpClientPoolError>` - The HTTP
-    ///   client wrapped in an `Arc` for shared ownership, or an error if client
-    ///   creation fails.
-    pub async fn get_or_create(
-        &self,
-        retry_policy: &HttpRetryConfig,
-    ) -> Result<Arc<ClientWithMiddleware>, HttpClientPoolError> {
-        // Fast path: Check if the client already exists with a read lock.
-        if let Some(client) = self.clients.read().await.get(retry_policy) {
-            return Ok(client.clone());
+    /// # Errors
+    /// Returns an error if the underlying `reqwest::Client` cannot be built.
+    pub fn get_or_create(
+        &mut self,
+        retry_config: &HttpRetryConfig,
+    ) -> Result<Arc<ClientWithMiddleware>, HttpClientError> {
+        if let Some(client) = self.clients.get(retry_config) {
+            return Ok(Arc::clone(client));
         }
 
-        // Slow path: If not found, acquire a write lock to create it.
-        let mut clients = self.clients.write().await;
-        // Double-check: Another thread might have created the client while we were
-        // waiting for the write lock.
-        if let Some(client) = clients.get(retry_policy) {
-            return Ok(client.clone());
-        }
-
-        // Create and insert the new client if it still doesn't exist.
         let base_client = ReqwestClient::builder()
             .pool_max_idle_per_host(self.base_client_config.max_idle_per_host)
             .pool_idle_timeout(Some(self.base_client_config.idle_timeout))
             .connect_timeout(self.base_client_config.connect_timeout)
-            .build()
-            .map_err(|e| HttpClientPoolError::HttpClientBuildError(e.to_string()))?;
+            .build()?;
 
-        let new_client = Arc::new(create_retryable_http_client(retry_policy, base_client));
-        clients.insert(retry_policy.clone(), new_client.clone());
+        let new_client = Arc::new(create_retryable_http_client(retry_config, base_client));
+        self.clients.insert(retry_config.clone(), Arc::clone(&new_client));
 
         Ok(new_client)
-    }
-
-    /// Returns the number of active HTTP clients in the pool.
-    #[cfg(test)]
-    pub async fn get_active_client_count(&self) -> usize {
-        self.clients.read().await.len()
-    }
-}
-
-impl Default for HttpClientPool {
-    fn default() -> Self {
-        Self::new(BaseHttpClientConfig::default())
     }
 }
 
@@ -108,132 +66,44 @@ mod tests {
     use super::*;
 
     fn create_pool() -> HttpClientPool {
-        HttpClientPool::default()
+        HttpClientPool::new(BaseHttpClientConfig::default())
     }
 
-    #[tokio::test]
-    async fn test_pool_init_empty() {
-        let pool = create_pool();
-        let http_count = pool.get_active_client_count().await;
+    #[test]
+    fn test_pool_creates_client_for_config() {
+        let mut pool = create_pool();
 
-        assert_eq!(http_count, 0, "Pool should be empty initially");
+        let client = pool.get_or_create(&HttpRetryConfig::default());
+
+        assert!(client.is_ok(), "Should successfully create HTTP client");
+        assert_eq!(pool.clients.len(), 1, "Pool should have one active HTTP client");
     }
 
-    #[tokio::test]
-    async fn test_pool_get_or_create_http_client() {
-        let pool = create_pool();
-        let retry_config = HttpRetryConfig::default();
-        let client = pool.get_or_create(&retry_config).await;
-
-        assert!(client.is_ok(), "Should successfully create or get HTTP client");
-
-        assert_eq!(
-            pool.get_active_client_count().await,
-            1,
-            "Pool should have one active HTTP client"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_pool_returns_same_client() {
-        let pool = create_pool();
-        let retry_config = HttpRetryConfig::default();
-        let client1 = pool.get_or_create(&retry_config).await.unwrap();
-        let client2 = pool.get_or_create(&retry_config).await.unwrap();
-
-        assert!(Arc::ptr_eq(&client1, &client2), "Should return the same client instance");
-        assert_eq!(
-            pool.get_active_client_count().await,
-            1,
-            "Pool should still have one active HTTP client"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_pool_concurrent_access() {
-        let pool = Arc::new(create_pool());
+    #[test]
+    fn test_pool_deduplicates_identical_configs() {
+        let mut pool = create_pool();
         let retry_config = HttpRetryConfig::default();
 
-        let num_tasks = 10;
-        let mut tasks = Vec::new();
+        let c1 = pool.get_or_create(&retry_config).unwrap();
+        let c2 = pool.get_or_create(&retry_config).unwrap();
 
-        for _ in 0..num_tasks {
-            let pool_clone = Arc::clone(&pool);
-            let retry_config = retry_config.clone();
-            tasks.push(tokio::spawn(async move {
-                let client = pool_clone.get_or_create(&retry_config).await;
-                assert!(client.is_ok(), "Should successfully create or get HTTP client");
-            }));
-        }
-
-        let results = futures::future::join_all(tasks).await;
-
-        for result in results {
-            assert!(result.is_ok(), "All tasks should complete successfully");
-        }
+        assert!(Arc::ptr_eq(&c1, &c2), "Identical configs should return the same client");
+        assert_eq!(pool.clients.len(), 1, "Identical configs should share one client");
     }
 
-    #[tokio::test]
-    async fn test_pool_default() {
-        let pool = HttpClientPool::default();
-        let retry_config = HttpRetryConfig::default();
+    #[test]
+    fn test_pool_creates_distinct_clients_for_different_configs() {
+        let mut pool = create_pool();
+        let config_1 = HttpRetryConfig::default();
+        let config_2 = HttpRetryConfig { max_retry: 5, ..Default::default() };
 
-        assert_eq!(
-            pool.get_active_client_count().await,
-            0,
-            "Default pool should be empty initially"
-        );
+        let c1 = pool.get_or_create(&config_1).unwrap();
+        let c2 = pool.get_or_create(&config_2).unwrap();
+        // Re-fetching the first config must not create a third client.
+        let c1_refetched = pool.get_or_create(&config_1).unwrap();
 
-        let client = pool.get_or_create(&retry_config).await;
-
-        assert!(client.is_ok(), "Default pool should successfully create or get HTTP client");
-
-        assert_eq!(
-            pool.get_active_client_count().await,
-            1,
-            "Default pool should have one active HTTP client"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_pool_returns_different_http_clients_for_different_configs() {
-        let pool = create_pool();
-
-        // Config 1 (default)
-        let retry_config_1 = HttpRetryConfig::default();
-
-        // Config 2 (different retry count)
-        let retry_config_2 = HttpRetryConfig { max_retry: 5, ..Default::default() };
-
-        // Get a client for each config
-        let client1 = pool.get_or_create(&retry_config_1).await.unwrap();
-        let client2 = pool.get_or_create(&retry_config_2).await.unwrap();
-
-        // Pointers should NOT be equal, as they are different clients
-        assert!(
-            !Arc::ptr_eq(&client1, &client2),
-            "Should return different client instances for different configurations"
-        );
-
-        // The pool should now contain two distinct clients
-        assert_eq!(
-            pool.get_active_client_count().await,
-            2,
-            "Pool should have two active HTTP clients"
-        );
-
-        // Getting the first client again should return the original one
-        let client1_again = pool.get_or_create(&retry_config_1).await.unwrap();
-        assert!(
-            Arc::ptr_eq(&client1, &client1_again),
-            "Should return the same client instance when called again with the same config"
-        );
-
-        // Pool size should still be 2
-        assert_eq!(
-            pool.get_active_client_count().await,
-            2,
-            "Pool should still have two active HTTP clients after getting an existing one"
-        );
+        assert!(!Arc::ptr_eq(&c1, &c2), "Different configs should get distinct clients");
+        assert!(Arc::ptr_eq(&c1, &c1_refetched), "Re-fetching a config should reuse its client");
+        assert_eq!(pool.clients.len(), 2, "Different configs should get distinct clients");
     }
 }

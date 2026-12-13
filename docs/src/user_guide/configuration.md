@@ -8,7 +8,7 @@ The configuration is split into three key files:
 
 2.  **`monitors.yaml`**: This is where you define *what* you want to monitor on the blockchain. Each monitor specifies a network, an optional contract address, and a Rhai filter script that determines if a transaction or log is a match.
 
-3.  **`actions.yaml`**: This file defines *how* you want to further submit data when a monitor finds a match. You can configure various notification channels (e.g., webhooks) and set policies like throttling or send data to a queue (Kafka, NATS, etc.).
+3.  **`actions.yaml`**: This file defines *how* you want to further submit data when a monitor finds a match. You can configure various notification channels (e.g., webhooks) and set policies like throttling or send data to a message queue (NATS).
 
 Select a topic below for a detailed breakdown of each file and its parameters.
 

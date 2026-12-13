@@ -1,4 +1,4 @@
-# 12. Action with NATS Publisher
+# 10. Action with NATS Publisher
 
 This example demonstrates how to configure and use a `nats` action to send
 notifications to a NATS subject. It includes a `docker-compose.yml` to easily
@@ -23,7 +23,7 @@ spin up a local NATS server for testing.
 First, start the NATS server using the provided `docker-compose.yml`:
 
 ```bash
-docker compose -f examples/12_action_with_nats_publisher/docker-compose.yml up -d
+docker compose -f examples/10_action_with_nats_publisher/docker-compose.yml up -d
 ```
 
 This will start a NATS server in detached mode, with the client protocol listening on `localhost:4222` and the monitoring UI on `http://localhost:8222`.
@@ -33,13 +33,13 @@ This will start a NATS server in detached mode, with the client protocol listeni
 To test this monitor against historical blocks, use the `dry-run` command:
 
 ```bash
-cargo run --release --features nats -- dry-run --from 23159290 --to 23159291 --config-dir examples/12_action_with_nats_publisher/
+cargo run --release --features nats -- dry-run --from 23159290 --to 23159291 --config-dir examples/10_action_with_nats_publisher/
 ```
 
 Run with `debug` logs:
 
 ```bash
-RUST_LOG=debug cargo run --release --features nats -- dry-run --from 23159290 --to 23159291 --config-dir examples/12_action_with_nats_publisher/
+RUST_LOG=debug cargo run --release --features nats -- dry-run --from 23159290 --to 23159291 --config-dir examples/10_action_with_nats_publisher/
 ```
 
 #### 3. Verify the Output in NATS
@@ -78,5 +78,5 @@ You can also check the server stats via the monitoring endpoint at `http://local
 Once you are finished, you can stop and remove the NATS container:
 
 ```bash
-docker compose -f examples/12_action_with_nats_publisher/docker-compose.yml down
+docker compose -f examples/10_action_with_nats_publisher/docker-compose.yml down
 ```

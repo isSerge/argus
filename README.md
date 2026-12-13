@@ -19,7 +19,7 @@ Argus is an open-source, self-hosted monitoring tool for EVM chains. It's design
 -   **EVM Value Wrappers**: Convenient functions like `ether`, `gwei`, and `usdc` for handling common token denominations, plus a generic `decimals` function for custom tokens. This makes filter scripts more readable and less error-prone.
 -   **Multi-Channel Notifications**: Supports webhook, Slack, Discord, and Telegram notifications, allowing for easy integration with your favorite services.
 -   **Advanced Notification Policies**: Support alert aggregation and throttling to reduce noise.
--   **Message Queue Integration (opt-in)**: Stream filtered events into Kafka, RabbitMQ, or NATS by building with `--features kafka,rabbitmq,nats` (or `--all-features`).
+-   **Message Queue Integration (opt-in)**: Stream filtered events into NATS by building with `--features nats` (or `--all-features`).
 -   **Stateful Processing**: Tracks its progress in a local SQLite database, allowing it to stop and resume from where it left off without missing any blocks.
 -   **REST API for Introspection**: A read-only HTTP API to observe the status and configuration of running monitors.
 -   **CLI Dry-Run Mode**: A `dry-run` command allows you to test your monitor against a range of historical blocks to ensure it works as expected before deploying it live.
@@ -71,10 +71,10 @@ For more details on how to run and profile the benchmarks yourself, see the [`be
 
 3.  **(Optional) Broker integrations:**
 
-    Kafka, RabbitMQ, and NATS actions are opt-in Cargo features and are not included in a default build. Enable them when building:
+    The NATS action is an opt-in Cargo feature and is not included in a default build. Enable it when building:
 
     ```bash
-    cargo build --release --features kafka,rabbitmq,nats   # or --all-features
+    cargo build --release --features nats   # or --all-features
     ```
 
 ## Configuration
@@ -278,7 +278,7 @@ argus-rs/
     ├── argus-core/             # Core models, config structs, and abstract traits
     ├── argus-store/            # SQLite persistence (implements argus-core traits)
     ├── argus-providers/        # Alloy RPC block fetcher (implements DataSource)
-    ├── argus-dispatch/         # Notification dispatch: webhooks, Kafka, RabbitMQ, NATS
+    ├── argus-dispatch/         # Notification dispatch: webhooks, NATS
     ├── argus-abi/              # ABI repository and log/call decoding
     ├── argus-rhai/             # Rhai script compiler and filtering engine
     ├── argus-monitor/          # Monitor validation, interest registry, manager
@@ -293,7 +293,7 @@ argus-rs/
 | `argus-core` | Core domain models (`Monitor`, `BlockData`, `MonitorMatch`, …), config structs, and abstract repository/provider traits |
 | `argus-store` | SQLite implementation of `AppRepository` and `KeyValueStore` via `sqlx` |
 | `argus-providers` | Alloy-based RPC provider and concurrent block fetcher |
-| `argus-dispatch` | Sends notifications to webhooks, Slack, Kafka, RabbitMQ, and NATS; wraps `omnihook` and MiniJinja templating |
+| `argus-dispatch` | Sends notifications to webhooks, Slack, and NATS; wraps `omnihook` and MiniJinja templating |
 | `argus-abi` | ABI storage, loading, and ABI-based log/calldata decoding |
 | `argus-rhai` | Compiles and executes Rhai filter scripts; exposes `RhaiCompiler` and `RhaiFilteringEngine` |
 | `argus-monitor` | Validates monitor configs, maintains the interest registry, and exposes `MonitorManager` |

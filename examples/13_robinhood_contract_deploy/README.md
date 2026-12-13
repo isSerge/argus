@@ -1,4 +1,4 @@
-# 15. New Contract Deployments on Robinhood Chain
+# 13. New Contract Deployments on Robinhood Chain
 
 This example monitors contract creations on Robinhood Chain (chain ID 4663),
 an Arbitrum Orbit rollup producing blocks every ~100ms — the fastest chain
@@ -43,7 +43,7 @@ monitors:
 Test against a historical window containing three contract deployments:
 
 ```bash
-cargo run --release -- dry-run --from 94731510 --to 94732000 --config-dir examples/15_robinhood_contract_deploy/
+cargo run --release -- dry-run --from 94731510 --to 94732000 --config-dir examples/13_robinhood_contract_deploy/
 ```
 
 Expected output: 3 matches from monitor "New Contract Deployments on
@@ -53,5 +53,5 @@ Robinhood Chain" at blocks 94731514, 94731954 and 94731961, dispatched to
 ### How to Run (Default Mode)
 
 ```bash
-cargo run --release -- run --config-dir examples/15_robinhood_contract_deploy/
+cargo run --release -- run --config-dir examples/13_robinhood_contract_deploy/
 ```

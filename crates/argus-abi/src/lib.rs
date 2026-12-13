@@ -582,7 +582,7 @@ mod tests {
         let to = address!("2222222222222222222222222222222222222222");
         let amount = U256::from(100);
 
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .topic(from.into_word())
@@ -635,7 +635,7 @@ mod tests {
     fn test_decode_log_not_found() {
         let service = create_test_abi_service(&[]);
 
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .build()
             .into();
@@ -651,7 +651,7 @@ mod tests {
         let from = address!("1111111111111111111111111111111111111111");
         let to = address!("2222222222222222222222222222222222222222");
 
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(address!("3333333333333333333333333333333333333333")) // Some random address
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")) // Transfer event signature
             .topic(from.into_word())
@@ -670,7 +670,7 @@ mod tests {
         let transfer_topic =
             b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
 
-        let log: Log =
+        let log =
             LogBuilder::new().address(contract_address).topic(transfer_topic).build().into();
         let event = service.peek_event_name(&log).unwrap();
         assert_eq!(event.name, "Transfer");
@@ -683,7 +683,7 @@ mod tests {
         let transfer_topic =
             b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
 
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(address!("3333333333333333333333333333333333333333"))
             .topic(transfer_topic)
             .build()
@@ -695,7 +695,7 @@ mod tests {
     #[test]
     fn test_peek_event_name_unknown() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("0000000000000000000000000000000000000000000000000000000000000001"))
             .build()
@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn test_peek_event_name_no_topics() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
-        let log: Log = LogBuilder::new().address(contract_address).build().into();
+        let log = LogBuilder::new().address(contract_address).build().into();
         assert!(service.peek_event_name(&log).is_none());
     }
 
@@ -752,7 +752,7 @@ mod tests {
     fn test_decode_log_for_unknown_event() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
 
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("0000000000000000000000000000000000000000000000000000000000000001"))
             .build()
@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn test_decode_log_with_no_topics() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
-        let log: Log = LogBuilder::new().address(contract_address).build().into();
+        let log = LogBuilder::new().address(contract_address).build().into();
         let err = service.decode_log(&log).unwrap_err();
         assert!(matches!(err, AbiError::LogHasNoTopics { .. }));
     }
@@ -804,7 +804,7 @@ mod tests {
         let from = address!("1111111111111111111111111111111111111111");
         let to = address!("2222222222222222222222222222222222222222");
 
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .topic(from.into_word())
@@ -873,7 +873,7 @@ mod tests {
 
         // This log has the "Transfer" event signature, which is in the global ABI,
         // but not in the address-specific ABI.
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .topic(from.into_word())
@@ -894,7 +894,7 @@ mod tests {
         service.add_global_abi("erc20").unwrap();
 
         // Log with correct "Transfer" signature but malformed data
-        let log: Log = LogBuilder::new()
+        let log = LogBuilder::new()
             .address(address!("3333333333333333333333333333333333333333"))
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .data(bytes!("00000001")) // Malformed data

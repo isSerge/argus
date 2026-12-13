@@ -192,7 +192,7 @@ The budget is shared across **all** configured `rpc_urls`, so match it to the *s
 | :--- | :--- |
 | Public / community endpoints (1rpc.io, llamarpc, mevblocker, …) | 100–250 |
 | Infura Free (~200 CU/s) | 200 |
-| Alchemy Free (330 CU/s) | 330 |
+| Alchemy Free (330 CU/s nominal; leave headroom for bursts) | 150–250 |
 | Alchemy Growth (1,320 CU/s) | 1320 |
 | Paid / dedicated nodes | 1000+ (per your contract) |
 

@@ -18,7 +18,7 @@ pub struct OutboxProcessor<S: OutboxRepository + ?Sized> {
     config: OutboxConfig,
 }
 
-impl<S: OutboxRepository + ?Sized + Send + Sync + 'static> OutboxProcessor<S> {
+impl<S: OutboxRepository + ?Sized + 'static> OutboxProcessor<S> {
     /// Creates a new OutboxProcessor instance.
     pub fn new(state: Arc<S>, dispatcher: Arc<ActionDispatcher>, config: OutboxConfig) -> Self {
         Self { state, dispatcher, config }

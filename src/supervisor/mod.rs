@@ -159,7 +159,7 @@ pub struct Supervisor<T: AppRepository + KeyValueStore + OutboxRepository + 'sta
     action_dispatcher: Arc<ActionDispatcher>,
 }
 
-impl<T: AppRepository + KeyValueStore + OutboxRepository + Send + Sync + 'static> Supervisor<T> {
+impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T> {
     /// Creates a new Supervisor instance with all its required components.
     ///
     /// This is typically called by the `SupervisorBuilder` after it has

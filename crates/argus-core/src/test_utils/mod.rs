@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod app_config;
 pub mod block;
 pub mod fixtures;
 pub mod log;
@@ -8,6 +9,7 @@ pub mod receipt;
 pub mod transaction;
 
 pub use actions::ActionBuilder;
+pub use app_config::AppConfigBuilder;
 pub use block::BlockBuilder;
 pub use log::LogBuilder;
 pub use monitor::MonitorBuilder;

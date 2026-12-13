@@ -53,6 +53,7 @@ pub enum AlertManagerError {
     ActionDispatcherError(#[from] ActionDispatcherError),
 
     /// Error occurred in the state repository
+    // TODO: funnels failures from both `kv_store` and `outbox_repo`; split into per-store variants (e.g. `KvStoreError` / `OutboxEnqueueError`) to align with the separated trait boundary.
     #[error("State repository error: {0}")]
     StateRepositoryError(#[from] PersistenceError),
 }
@@ -497,6 +498,7 @@ mod tests {
         let mut repo_mock = MockOutboxRepository::new();
 
         // Expect enqueue_outbox_batch to be called
+        // TODO: add `.withf(...)` assertions on enqueued `(action_name, ActionPayload)` items (especially the aggregated payload) to pin the producer contract to `OutboxProcessor` (also at ~564, ~611, ~843).
         repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| Ok(()));
 
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;

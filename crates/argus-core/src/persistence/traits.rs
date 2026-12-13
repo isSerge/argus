@@ -46,14 +46,6 @@ pub trait AppRepository: Send + Sync {
     /// Ensures all pending writes are flushed to disk.
     async fn flush(&self) -> Result<(), PersistenceError>;
 
-    /// Saves emergency state during shutdown (e.g., partial progress).
-    async fn save_emergency_state(
-        &self,
-        network_id: &NetworkId,
-        block_number: u64,
-        note: &str,
-    ) -> Result<(), PersistenceError>;
-
     /// Performs a lightweight liveness probe against the storage backend.
     async fn health_check(&self) -> Result<(), PersistenceError>;
 

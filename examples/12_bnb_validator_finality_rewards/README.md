@@ -1,4 +1,4 @@
-# 14. BNB Validator Finality Reward Deposits
+# 12. BNB Validator Finality Reward Deposits
 
 This example monitors BEP-126 fast-finality reward payouts on BNB Smart Chain
 by watching `finalityRewardDeposit` events from the `BSCValidatorSet` system
@@ -61,7 +61,7 @@ monitors:
 Test against a historical window containing two full reward distributions:
 
 ```bash
-cargo run --release -- dry-run --from 129038350 --to 129038680 --config-dir examples/14_bnb_validator_finality_rewards/
+cargo run --release -- dry-run --from 129038350 --to 129038680 --config-dir examples/12_bnb_validator_finality_rewards/
 ```
 
 Expected output: 42 matches from monitor "BNB Validator Finality Reward
@@ -71,5 +71,5 @@ each ~0.001 BNB), dispatched to `stdout-action`.
 ### How to Run (Default Mode)
 
 ```bash
-cargo run --release -- run --config-dir examples/14_bnb_validator_finality_rewards/
+cargo run --release -- run --config-dir examples/12_bnb_validator_finality_rewards/
 ```

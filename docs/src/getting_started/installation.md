@@ -6,7 +6,7 @@ There are two primary ways to install and run Argus: using Docker (recommended f
 
 The quickest and most reliable way to get Argus running is with Docker and Docker Compose. This approach isolates dependencies and simplifies the setup process.
 
-> **Note:** The default Docker / GHCR image is built without optional message broker clients (`kafka`, `rabbitmq`, `nats`). If you need broker actions, build from source with `--features kafka,rabbitmq,nats` (or `--all-features`).
+> **Note:** The default Docker / GHCR image is built without the optional message broker client (`nats`). If you need NATS actions, build from source with `--features nats` (or `--all-features`).
 
 ### Prerequisites
 
@@ -82,10 +82,10 @@ Once the prerequisites are in place, you can clone the repository and build the 
 
     The final binary will be located at `target/release/argus`.
 
-    Broker integrations (Kafka, RabbitMQ, NATS) are opt-in Cargo features. To use actions of those types, enable the matching features when building:
+    The NATS broker integration is an opt-in Cargo feature. To use `nats` actions, enable the feature when building:
 
     ```bash
-    cargo build --release --features kafka,rabbitmq,nats   # or --all-features
+    cargo build --release --features nats   # or --all-features
     ```
 
 ## Next Steps

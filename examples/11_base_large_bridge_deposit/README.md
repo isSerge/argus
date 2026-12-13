@@ -1,4 +1,4 @@
-# 13. Large L1→L2 Bridge Deposit on Base
+# 11. Large L1→L2 Bridge Deposit on Base
 
 This example monitors large ETH inflows from Ethereum to Base by watching the
 canonical `ETHBridgeFinalized` event on the L2 StandardBridge
@@ -55,7 +55,7 @@ ETH at block 52911844, one of three ≥ 10 ETH events found in a 24h RPC
 probe — the others landed at blocks 52914137 and 52919645):
 
 ```bash
-cargo run --release -- dry-run --from 52911840 --to 52911900 --config-dir examples/13_base_large_bridge_deposit/
+cargo run --release -- dry-run --from 52911840 --to 52911900 --config-dir examples/11_base_large_bridge_deposit/
 ```
 
 Expected output: 1 match from monitor "Large L1-to-L2 ETH Bridge Deposits on
@@ -67,5 +67,5 @@ all three events (~7,900 blocks).
 ### How to Run (Default Mode)
 
 ```bash
-cargo run --release -- run --config-dir examples/13_base_large_bridge_deposit/
+cargo run --release -- run --config-dir examples/11_base_large_bridge_deposit/
 ```

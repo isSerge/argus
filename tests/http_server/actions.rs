@@ -114,7 +114,7 @@ async fn create_action_endpoint_works() {
     // 3. Validation error
     let invalid_action_json = serde_json::json!({
         "name": "My Invalid Action",
-        "kafka": { "brokers": "" } // Invalid: empty brokers
+        "nats": { "urls": "", "subject": "" }
     });
     let resp = server
         .post("/actions")

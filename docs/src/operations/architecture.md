@@ -18,7 +18,7 @@ argus-rs/
     ├── argus-core         # Core models, config structs, and abstract traits
     ├── argus-store        # SQLite persistence (implements argus-core traits)
     ├── argus-providers    # Alloy RPC block fetcher (implements DataSource)
-    ├── argus-dispatch     # Notification dispatch: webhooks, Kafka, RabbitMQ, NATS
+    ├── argus-dispatch     # Notification dispatch: webhooks, NATS
     ├── argus-abi          # ABI repository and log/calldata decoding
     ├── argus-rhai         # Rhai script compiler and filtering engine
     ├── argus-monitor      # Monitor validation, interest registry, MonitorManager
@@ -74,7 +74,7 @@ Wires the data pipeline:
 
 ### `argus-dispatch`
 
-Implements the notification layer. Wraps `omnihook` for Slack/Discord/Telegram payloads, `rdkafka` for Kafka, `lapin` for RabbitMQ, and `async-nats` for NATS. Uses MiniJinja for message templating.
+Implements the notification layer. Wraps `omnihook` for Slack/Discord/Telegram payloads and `async-nats` for NATS. Uses MiniJinja for message templating.
 
 ### `argus-api`
 

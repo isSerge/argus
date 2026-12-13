@@ -878,8 +878,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_shutdown_actions() {
-        let publisher_action =
-            ActionBuilder::new("Test Action").kafka_config("kafka:9092", "test_topic").build();
+        let publisher_action = ActionBuilder::new("Test Action")
+            .nats_config("nats://localhost:4222", "test_subject")
+            .build();
         let mut kv_mock = MockKeyValueStore::new();
         setup_default_kv_mock(&mut kv_mock);
         let repo_mock = MockOutboxRepository::new();

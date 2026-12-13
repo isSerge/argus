@@ -29,8 +29,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build binaries
-        # --all-features: broker examples (10/11/12) exercise the kafka,
-        # rabbitmq and nats publishers, which are feature-gated.
+        # --all-features: the broker example (10) exercises the nats
+        # publisher, which is feature-gated.
         run: cargo build --workspace --release --all-features
 
       - name: Run examples

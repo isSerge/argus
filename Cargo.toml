@@ -32,13 +32,11 @@ config = { version = "0.15.13", features = ["yaml"] }
 dashmap = { version = "6.1.0", features = ["serde"] }
 futures = "0.3.31"
 hex = "0.4.3"
-lapin = "3.7.0"
 minijinja = { version = "2.11.0", features = ["serde"] }
 mockall = "0.13.1"
 mockito = "1.7.0"
 num-bigint = { version = "0.4.5", features = ["serde"] }
 num-traits = "0.2.19"
-rdkafka = { version = "0.38.0", features = ["cmake-build", "tokio"] }
 regex = "1.11.1"
 reqwest = { version = "=0.12.22", features = ["json"] }
 reqwest-middleware = { version = "0.4.2", features = ["json"] }
@@ -73,8 +71,6 @@ edition = "2024"
 
 [features]
 default = []
-kafka = ["argus-dispatch/kafka"]
-rabbitmq = ["argus-dispatch/rabbitmq"]
 nats = ["argus-dispatch/nats"]
 
 [dependencies]

@@ -6,7 +6,7 @@ use crate::{
         ActionId,
         action::{
             ActionConfig, ActionPolicy, ActionTypeConfig, DiscordConfig, GenericWebhookConfig,
-            KafkaConfig, NatsConfig, RabbitMqConfig, SlackConfig, StdoutConfig,
+            NatsConfig, SlackConfig, StdoutConfig,
         },
         notification::NotificationMessage,
     },
@@ -74,27 +74,6 @@ impl ActionBuilder {
     /// Sets the Action to use Stdout configuration.
     pub fn stdout_config(mut self, message: Option<NotificationMessage>) -> Self {
         self.config = ActionTypeConfig::Stdout(StdoutConfig { message });
-        self
-    }
-
-    /// Sets the Action to use Kafka configuration.
-    pub fn kafka_config(mut self, brokers: &str, topic: &str) -> Self {
-        self.config = ActionTypeConfig::Kafka(KafkaConfig {
-            brokers: brokers.to_string(),
-            topic: topic.to_string(),
-            ..Default::default()
-        });
-        self
-    }
-
-    /// Sets the Action to use RabbitMQ configuration.
-    pub fn rabbitmq_config(mut self, uri: &str, exchange: &str, routing_key: &str) -> Self {
-        self.config = ActionTypeConfig::RabbitMq(RabbitMqConfig {
-            uri: uri.to_string(),
-            exchange: exchange.to_string(),
-            routing_key: Some(routing_key.to_string()),
-            exchange_type: "topic".to_string(),
-        });
         self
     }
 

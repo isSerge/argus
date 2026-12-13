@@ -5,17 +5,13 @@ on:
     branches: [main]
     paths:
       - 'crates/argus-dispatch/**'
-      - 'examples/10_action_with_kafka_publisher/**'
-      - 'examples/11_action_with_rabbitmq_publisher/**'
-      - 'examples/12_action_with_nats_publisher/**'
+      - 'examples/10_action_with_nats_publisher/**'
       - '.github/workflows/integration.yml'
   push:
     branches: [main]
     paths:
       - 'crates/argus-dispatch/**'
-      - 'examples/10_action_with_kafka_publisher/**'
-      - 'examples/11_action_with_rabbitmq_publisher/**'
-      - 'examples/12_action_with_nats_publisher/**'
+      - 'examples/10_action_with_nats_publisher/**'
       - '.github/workflows/integration.yml'
   workflow_dispatch:
   schedule:
@@ -50,7 +46,7 @@ jobs:
           tool: cargo-nextest
 
       - name: Run ignored integration tests
-        # Serial: the docker-compose examples map fixed host ports
-        # (5672/4222/9092) which are global on the Docker daemon, so same-
-        # service tests collide if run in parallel.
+        # Serial: the docker-compose example maps a fixed host port (4222)
+        # which is global on the Docker daemon, so tests collide if run in
+        # parallel.
         run: cargo nextest run --workspace --all-features --run-ignored only --retries 2 --no-fail-fast --test-threads 1

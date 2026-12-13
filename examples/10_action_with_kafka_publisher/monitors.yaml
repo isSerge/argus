@@ -1,7 +1,0 @@
-monitors:
-  - name: "Large ETH Transfers to Kafka"
-    network: "ethereum"
-    filter_script: |
-      tx.value > ether(10)
-    actions:
-      - "kafka-action"

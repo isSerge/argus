@@ -620,7 +620,7 @@ mod tests {
             .to(Some(contract_address))
             .input(Bytes::from(input_data))
             .build()
-            .0;
+            .into();
 
         let decoded = service.decode_function_input(&tx).unwrap();
         assert_eq!(decoded.name, "transfer");
@@ -718,7 +718,7 @@ mod tests {
             .input(Bytes::from(vec![0x12, 0x34, 0x56, 0x78]))
             .to(Some(Address::default()))
             .build()
-            .0;
+            .into();
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::FunctionNotFound { .. }));
     }
@@ -731,7 +731,7 @@ mod tests {
             .to(Some(contract_address))
             .input(Bytes::from(vec![0x12, 0x34, 0x56, 0x78])) // Unknown selector
             .build()
-            .0;
+            .into();
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::FunctionNotFound { .. }));
@@ -742,7 +742,7 @@ mod tests {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
 
         // Default transaction has no input data
-        let tx = TransactionBuilder::new().to(Some(contract_address)).build().0;
+        let tx = TransactionBuilder::new().to(Some(contract_address)).build().into();
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::InputTooShort { length: 0 }));
@@ -774,7 +774,7 @@ mod tests {
         let service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
 
         // Contract creation transactions have `to` as None.
-        let tx = TransactionBuilder::new().to(None).build().0;
+        let tx = TransactionBuilder::new().to(None).build().into();
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::ContractCreation));
@@ -791,7 +791,7 @@ mod tests {
             .to(Some(contract_address))
             .input(Bytes::from(input_data))
             .build()
-            .0;
+            .into();
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::DecodingError { .. }));
@@ -935,7 +935,7 @@ mod tests {
             .to(Some(contract_address))
             .input(Bytes::from(input_data))
             .build()
-            .0;
+            .into();
 
         // The service should fail to decode with the specific ABI and fallback to the
         // global one.

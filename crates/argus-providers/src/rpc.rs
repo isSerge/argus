@@ -9,7 +9,7 @@ use std::{
 
 use alloy::{
     network::{AnyNetwork, AnyRpcBlock},
-    primitives::{B256, BloomInput, TxHash},
+    primitives::{B256, TxHash},
     providers::{Provider, ProviderBuilder, layers::CallBatchLayer},
     rpc::{
         client::RpcClient,
@@ -39,7 +39,7 @@ pub struct EvmRpcSource {
     /// The RPC provider used to fetch block data.
     provider: Arc<dyn Provider<AnyNetwork> + Send + Sync>,
 
-    /// Shared interest registry for bloom-filter pre-screening.
+    /// Shared interest registry driving log-interest and topic filtering.
     registry: Arc<dyn RegistryProvider>,
 }
 
@@ -56,27 +56,6 @@ impl EvmRpcSource {
 
 #[async_trait]
 impl DataSource for EvmRpcSource {
-    #[tracing::instrument(skip(self), level = "debug")]
-    async fn fetch_block_core_data(
-        &self,
-        block_number: u64,
-    ) -> Result<(AnyRpcBlock, Vec<ArgusLog>), DataSourceError> {
-        match self.fetch_block_and_logs(block_number).await {
-            Ok((block, logs)) => {
-                tracing::debug!(block_number, "Successfully fetched core block data.");
-                Ok((block, logs.into_iter().map(ArgusLog::from).collect()))
-            }
-            Err(DataSourceError::BlockNotFound(num)) => {
-                tracing::warn!(block_number = num, "Block not found.");
-                Err(DataSourceError::BlockNotFound(num))
-            }
-            Err(e) => {
-                tracing::error!(error = %e, block_number, "Failed to fetch core block data.");
-                Err(DataSourceError::Provider(Box::new(e)))
-            }
-        }
-    }
-
     /// Fetches only the transaction receipts for a given list of transaction
     /// hashes.
     ///
@@ -203,85 +182,6 @@ impl EvmRpcSource {
         }
         self.provider.get_logs(&filter).await.map_err(|e| DataSourceError::Provider(Box::new(e)))
     }
-
-    /// Fetches the core data for a block (the block itself and all its logs).
-    ///
-    /// This method does NOT fetch transaction receipts, which must be fetched
-    /// separately if required.
-    #[tracing::instrument(skip(self), level = "debug")]
-    pub async fn fetch_block_and_logs(
-        &self,
-        number: u64,
-    ) -> Result<(AnyRpcBlock, Vec<Log>), DataSourceError> {
-        // Fetch block first
-        let block = self
-            .provider
-            .get_block_by_number(number.into())
-            .full()
-            .await
-            .map_err(|e| DataSourceError::Provider(Box::new(e)))?
-            .ok_or(DataSourceError::BlockNotFound(number))?;
-
-        // Check if there is any log interest in this block
-        // If not, skip fetching logs to save RPC calls
-        let block_bloom = &block.header.logs_bloom;
-        let interest_registry = self.registry.interest_registry();
-
-        // Early exit if there are absolutely no log-aware monitors of any kind.
-        if interest_registry.log_interests.is_empty()
-            && interest_registry.global_event_signatures.is_empty()
-        {
-            tracing::debug!(block_number = number, "No log-aware monitors. Skipping log fetch.");
-            return Ok((block, Vec::new()));
-        }
-
-        // Check 1: Do any globally monitored topics appear in the bloom?
-        let might_have_global_logs = interest_registry
-            .global_event_signatures
-            .iter()
-            .any(|topic| block_bloom.contains_input(BloomInput::Raw(topic.as_slice())));
-
-        // Check 2: Do any address-specific interests appear in the bloom?
-        let might_have_address_logs =
-            interest_registry.log_interests.iter().any(|(addr, interest_mode)| {
-                // All address-specific checks must first match the address in the bloom.
-                if !block_bloom.contains_input(BloomInput::Raw(addr.as_slice())) {
-                    return false;
-                }
-
-                match interest_mode {
-                    // Precise Mode: Address is present, now check if any of its specific topics are
-                    // also present.
-                    Some(specific_signatures) => specific_signatures
-                        .iter()
-                        .any(|topic| block_bloom.contains_input(BloomInput::Raw(topic.as_slice()))),
-                    // Broad Mode: Address is present, and since we can't be more specific, we must
-                    // fetch.
-                    None => true,
-                }
-            });
-
-        let might_contain_relevant_logs = might_have_global_logs || might_have_address_logs;
-
-        // Build a topic0 OR-filter from the interest registry when possible.
-        // This lets the node / eRPC discard irrelevant events before transfer.
-        let topic_filter = Self::build_topic_filter(&interest_registry);
-
-        // Conditionally call eth_getLogs based on the bloom filter check.
-        let logs = if might_contain_relevant_logs {
-            // The bloom filter indicates a potential match. We MUST fetch the logs to
-            // verify.
-            tracing::debug!(block_number = number, "Bloom filter hit. Fetching logs.");
-            self.fetch_logs_for_block_range(number, number, topic_filter).await?
-        } else {
-            // The bloom filter guarantees no relevant logs are in this block.
-            // We can safely skip the expensive eth_getLogs call.
-            tracing::debug!(block_number = number, "Bloom filter miss. Skipping log fetch.");
-            Vec::new()
-        };
-
-        Ok((block, logs))
-    }
 }
 
 /// Custom error type for provider operations.
@@ -338,7 +238,7 @@ mod tests {
 
     use alloy::{
         network::AnyNetwork,
-        primitives::{Address, B256, Bloom, BloomInput, U256, address, b256},
+        primitives::{Address, B256, U256, address, b256},
         providers::{Provider, ProviderBuilder},
         rpc::types::TransactionReceipt,
         transports::{http::reqwest::Url, mock::Asserter},
@@ -349,7 +249,7 @@ mod tests {
         models::Transaction,
         monitor::{InterestRegistry, RegistryProvider},
         test_utils::{
-            BlockBuilder, LogBuilder, ReceiptBuilder,
+            LogBuilder, ReceiptBuilder,
             fixtures::{OP_DEPOSIT_RECEIPT_JSON, OP_DEPOSIT_TX_JSON, ORBIT_SYSTEM_TX_JSON},
         },
     };
@@ -389,53 +289,6 @@ mod tests {
     }
 
     // --- Tests ---
-
-    #[tokio::test]
-    async fn test_fetch_block_core_data_success() {
-        let (provider, asserter) = mock_provider();
-
-        let monitored_address = address!("1111111111111111111111111111111111111111");
-
-        let mut bloom = Bloom::default();
-        bloom.accrue(BloomInput::Raw(monitored_address.as_slice()));
-
-        let block = BlockBuilder::new().number(1).bloom(bloom).build();
-        let log = LogBuilder::new().block_number(1).address(monitored_address).build();
-
-        asserter.push_success(&block);
-        asserter.push_success(&vec![log.clone()]);
-
-        let source = EvmRpcSource::new(provider, make_address_registry(monitored_address));
-
-        let (fetched_block, fetched_logs) = source.fetch_block_core_data(1).await.unwrap();
-
-        assert_eq!(fetched_block, block);
-        assert_eq!(fetched_logs, vec![log]);
-    }
-
-    #[tokio::test]
-    async fn test_fetch_block_core_data_block_not_found() {
-        let (provider, asserter) = mock_provider();
-
-        asserter.push_success(&Option::<AnyRpcBlock>::None);
-
-        let source = EvmRpcSource::new(provider, make_empty_registry());
-
-        let result = source.fetch_block_core_data(1).await;
-        assert!(matches!(result, Err(DataSourceError::BlockNotFound(1))));
-    }
-
-    #[tokio::test]
-    async fn test_fetch_block_core_data_error_handling() {
-        let (provider, asserter) = mock_provider();
-        asserter.push_failure_msg("RPC error");
-
-        let source = EvmRpcSource::new(provider, make_empty_registry());
-
-        let result = source.fetch_block_core_data(1).await;
-
-        assert!(matches!(result, Err(DataSourceError::Provider(_))));
-    }
 
     #[tokio::test]
     async fn test_get_current_block_number() {
@@ -581,72 +434,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fetch_block_and_logs_bloom_hit_address() {
-        let (provider, asserter) = mock_provider();
-        let block_number = 123;
-        let monitored_address = Address::default();
-
-        let mut bloom = Bloom::default();
-        bloom.accrue(BloomInput::Raw(monitored_address.as_slice()));
-
-        let block = BlockBuilder::new().number(block_number).bloom(bloom).build();
-        let logs: Vec<Log> = vec![Log::default(), Log::default()];
-
-        asserter.push_success(&block);
-        asserter.push_success(&logs);
-
-        let data_source = EvmRpcSource::new(provider, make_address_registry(monitored_address));
-        let (fetched_block, fetched_logs) =
-            data_source.fetch_block_and_logs(block_number).await.unwrap();
-
-        assert_eq!(fetched_block.header.number, block_number);
-        assert_eq!(fetched_logs.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_fetch_block_and_logs_bloom_hit_topic() {
-        let (provider, asserter) = mock_provider();
-        let block_number = 123;
-        let transfer_topic =
-            b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
-
-        let mut bloom = Bloom::default();
-        bloom.accrue(BloomInput::Raw(transfer_topic.as_slice()));
-
-        let block = BlockBuilder::new().number(block_number).bloom(bloom).build();
-        let log = LogBuilder::new().topics(vec![transfer_topic]).build();
-
-        asserter.push_success(&block);
-        asserter.push_success(&vec![log]);
-
-        let data_source = EvmRpcSource::new(provider, make_global_topic_registry(transfer_topic));
-        let (fetched_block, fetched_logs) =
-            data_source.fetch_block_and_logs(block_number).await.unwrap();
-
-        assert_eq!(fetched_block.header.number, block_number);
-        assert_eq!(fetched_logs.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_fetch_block_and_logs_bloom_miss() {
-        let (provider, asserter) = mock_provider();
-        let block_number = 123;
-        let monitored_address = address!("1111111111111111111111111111111111111111");
-
-        // Default bloom is empty — address won't appear in it.
-        let block = BlockBuilder::new().number(block_number).build();
-
-        asserter.push_success(&block);
-
-        let data_source = EvmRpcSource::new(provider, make_address_registry(monitored_address));
-        let (fetched_block, fetched_logs) =
-            data_source.fetch_block_and_logs(block_number).await.unwrap();
-
-        assert_eq!(fetched_block.header.number, block_number);
-        assert!(fetched_logs.is_empty());
-    }
-
-    #[tokio::test]
     async fn test_fetch_receipts_success() {
         let (provider, asserter) = mock_provider();
         let tx_hash1 = B256::from_slice(&[1; 32]);
@@ -688,19 +475,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fetch_block_not_found() {
-        let (provider, asserter) = mock_provider();
-        let block_number = 404;
-
-        asserter.push_success(&Option::<AnyRpcBlock>::None);
-
-        let data_source = EvmRpcSource::new(provider, make_empty_registry());
-        let result = data_source.fetch_block_and_logs(block_number).await;
-
-        assert!(matches!(result, Err(DataSourceError::BlockNotFound(404))));
-    }
-
-    #[tokio::test]
     async fn test_fetch_receipts_partial_success() {
         let (provider, asserter) = mock_provider();
         let tx_hash1 = B256::from_slice(&[1; 32]);
@@ -729,46 +503,6 @@ mod tests {
 
         assert!(matches!(result, Err(DataSourceError::Provider(_))));
         assert!(result.unwrap_err().to_string().contains("test provider error"));
-    }
-
-    #[tokio::test]
-    async fn test_fetch_block_and_logs_no_log_interest() {
-        let (provider, asserter) = mock_provider();
-        let block_number = 123;
-
-        let mut bloom = Bloom::default();
-        bloom.accrue(BloomInput::Raw(&[1; 32]));
-        let block = BlockBuilder::new().number(block_number).bloom(bloom).build();
-
-        // No log interests in the registry — logs should never be requested.
-        asserter.push_success(&block);
-
-        let data_source = EvmRpcSource::new(provider, make_empty_registry());
-        let (fetched_block, fetched_logs) =
-            data_source.fetch_block_and_logs(block_number).await.unwrap();
-
-        assert_eq!(fetched_block.header.number, block_number);
-        assert!(fetched_logs.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_fetch_block_and_logs_log_fetch_fails() {
-        let (provider, asserter) = mock_provider();
-        let block_number = 123;
-        let monitored_address = Address::default();
-
-        let mut bloom = Bloom::default();
-        bloom.accrue(BloomInput::Raw(monitored_address.as_slice()));
-        let block = BlockBuilder::new().number(block_number).bloom(bloom).build();
-
-        asserter.push_success(&block);
-        asserter.push_failure_msg("failed to get logs");
-
-        let data_source = EvmRpcSource::new(provider, make_address_registry(monitored_address));
-        let result = data_source.fetch_block_and_logs(block_number).await;
-
-        assert!(matches!(result, Err(DataSourceError::Provider(_))));
-        assert!(result.unwrap_err().to_string().contains("failed to get logs"));
     }
 
     #[tokio::test]

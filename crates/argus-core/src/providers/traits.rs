@@ -39,13 +39,6 @@ pub enum DataSourceError {
 #[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
 #[async_trait]
 pub trait DataSource: Send + Sync {
-    /// Fetches the core data for a single block (block with transactions and
-    /// logs).
-    async fn fetch_block_core_data(
-        &self,
-        block_number: u64,
-    ) -> Result<(AnyRpcBlock, Vec<Log>), DataSourceError>;
-
     /// Fetches a single block with full transaction data, without fetching
     /// logs. Used by the range-fetch path where logs are retrieved in a
     /// single batch call via `fetch_logs_for_range`.

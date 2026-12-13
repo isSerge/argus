@@ -18,7 +18,7 @@ use super::client::create_retryable_http_client;
 pub enum HttpClientError {
     /// An error occurred while building the underlying `reqwest::Client`.
     #[error("Failed to create HTTP client: {0}")]
-    HttpClientBuildError(String),
+    HttpClientBuildError(#[from] reqwest::Error),
 }
 
 /// A pool for managing and reusing HTTP clients, keyed by `HttpRetryConfig`
@@ -51,8 +51,7 @@ impl HttpClientPool {
             .pool_max_idle_per_host(self.base_client_config.max_idle_per_host)
             .pool_idle_timeout(Some(self.base_client_config.idle_timeout))
             .connect_timeout(self.base_client_config.connect_timeout)
-            .build()
-            .map_err(|e| HttpClientError::HttpClientBuildError(e.to_string()))?;
+            .build()?;
 
         let new_client = create_retryable_http_client(retry_config, base_client);
         self.clients.insert(retry_config.clone(), new_client.clone());

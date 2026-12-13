@@ -7,14 +7,6 @@
 
 use std::process::Command;
 
-#[cfg(feature = "kafka")]
-#[allow(dead_code)]
-pub const KAFKA_DOCKER_COMPOSE: &str =
-    "../../examples/10_action_with_kafka_publisher/docker-compose.yml";
-#[cfg(feature = "rabbitmq")]
-#[allow(dead_code)]
-pub const RABBITMQ_DOCKER_COMPOSE: &str =
-    "../../examples/11_action_with_rabbitmq_publisher/docker-compose.yml";
 #[cfg(feature = "nats")]
 #[allow(dead_code)]
 pub const NATS_DOCKER_COMPOSE: &str =

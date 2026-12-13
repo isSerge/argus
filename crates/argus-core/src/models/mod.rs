@@ -12,6 +12,7 @@ pub mod monitor_match;
 pub mod network_id;
 pub mod notification;
 pub mod transaction;
+// Ungated: TemplateValidator::generate_dummy_context builds a dummy Transaction with this builder in production template validation.
 pub mod transaction_builder;
 
 pub use action_id::ActionId;

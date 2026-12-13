@@ -291,7 +291,7 @@ impl RegistryProvider for MonitorStateHandle {
 #[cfg(test)]
 mod tests {
     use alloy::primitives::{address, b256};
-    use argus_abi::test_utils::{create_test_abi_service, erc20_abi_json};
+    use argus_abi::{create_test_abi_service, erc20_abi_json};
     use argus_core::{config::RhaiConfig, test_utils::MonitorBuilder};
 
     use super::*;

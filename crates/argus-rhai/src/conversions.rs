@@ -373,8 +373,7 @@ mod tests {
         network::AnyRpcTransaction,
         primitives::{Address, Function, I256, U256, address, b256},
     };
-    use argus_abi::test_utils::LogBuilder;
-    use argus_core::test_utils::{ReceiptBuilder, TransactionBuilder};
+    use argus_core::test_utils::{LogBuilder, ReceiptBuilder, TransactionBuilder};
     use num_bigint::BigInt;
     use serde_json::json;
 
@@ -681,7 +680,8 @@ mod tests {
             .transaction_hash(tx_hash)
             .log_index(5)
             .transaction_index(2)
-            .build();
+            .build()
+            .into();
 
         let decoded_log = DecodedLog { name: "Transfer".to_string(), params: vec![], log: log_raw };
 

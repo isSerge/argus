@@ -101,7 +101,7 @@ pub fn register_proxies(engine: &mut rhai::Engine) {
 
 #[cfg(test)]
 mod tests {
-    use argus_abi::test_utils::LogBuilder;
+    use argus_core::test_utils::LogBuilder;
 
     use super::*;
 
@@ -127,7 +127,7 @@ mod tests {
         let log = DecodedLog {
             name: "Transfer".to_string(),
             params: vec![],
-            log: LogBuilder::new().address(address.parse().unwrap()).log_index(5).build(),
+            log: LogBuilder::new().address(address.parse().unwrap()).log_index(5).build().into(),
         };
         let mut proxy = LogProxy(Some(Arc::new(log)));
 

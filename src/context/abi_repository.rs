@@ -81,7 +81,7 @@ impl AbiRepository {
 mod tests {
     use std::collections::HashSet;
 
-    use argus_abi::test_utils::erc20_abi_json;
+    use argus_abi::erc20_abi_json;
     use argus_core::persistence::traits::AppRepository;
     use argus_store::SqliteStateRepository;
 

@@ -202,7 +202,7 @@ impl RhaiScriptValidator {
 
 #[cfg(test)]
 mod tests {
-    use argus_abi::test_utils::erc20_abi_json;
+    use argus_abi::erc20_abi_json;
     use argus_core::config::RhaiConfig;
 
     use super::*;

@@ -3,9 +3,6 @@ name = "argus-engine"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-test-utils = ["dep:argus-store"]
-
 [dependencies]
 argus-core.workspace = true
 argus-dispatch.workspace = true
@@ -19,7 +16,6 @@ async-trait.workspace = true
 bitflags.workspace = true
 chrono.workspace = true
 dashmap.workspace = true
-argus-store = { workspace = true, optional = true }
 futures.workspace = true
 hex.workspace = true
 rayon.workspace = true

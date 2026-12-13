@@ -19,8 +19,6 @@ use dashmap::DashMap;
 use thiserror::Error;
 
 mod models;
-#[cfg(any(test, feature = "test-utils"))]
-pub mod test_utils;
 pub use models::{DecodedCall, DecodedLog};
 
 /// A pre-processed, cached representation of a contract's ABI.
@@ -489,16 +487,35 @@ impl AbiService {
     }
 }
 
+/// Returns the embedded ERC-20 ABI JSON for test fixtures.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn erc20_abi_json() -> &'static str {
+    include_str!("../../../abis/erc20.json")
+}
+
+/// Builds an `AbiService` with each named ABI registered, intended for tests.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn create_test_abi_service(abis: &[(&str, &str)]) -> Arc<AbiService> {
+    let abi_service = Arc::new(AbiService::new());
+
+    for (name, content) in abis {
+        let abi: JsonAbi = serde_json::from_str(content).unwrap();
+        abi_service.register_abi((*name).to_string(), Arc::new(abi));
+    }
+
+    abi_service
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use alloy::primitives::{Address, Bytes, U256, address, b256, bytes};
 
+    use argus_core::test_utils::{LogBuilder, TransactionBuilder};
+
     use super::*;
-    use crate::test_utils::{
-        LogBuilder, TransactionBuilder, create_test_abi_service, erc20_abi_json,
-    };
+    use crate::{create_test_abi_service, erc20_abi_json};
 
     const REQUIRED_ERC20_FUNCTIONS: &[&str] = &[
         "transfer",
@@ -565,13 +582,14 @@ mod tests {
         let to = address!("2222222222222222222222222222222222222222");
         let amount = U256::from(100);
 
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .topic(from.into_word())
             .topic(to.into_word())
             .data(bytes!("0000000000000000000000000000000000000000000000000000000000000064"))
-            .build();
+            .build()
+            .into();
 
         let decoded = service.decode_log(&log).unwrap();
         assert_eq!(decoded.name, "Transfer");
@@ -601,7 +619,8 @@ mod tests {
         let tx = TransactionBuilder::new()
             .to(Some(contract_address))
             .input(Bytes::from(input_data))
-            .build();
+            .build()
+            .0;
 
         let decoded = service.decode_function_input(&tx).unwrap();
         assert_eq!(decoded.name, "transfer");
@@ -616,9 +635,10 @@ mod tests {
     fn test_decode_log_not_found() {
         let service = create_test_abi_service(&[]);
 
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
-            .build();
+            .build()
+            .into();
         let err = service.decode_log(&log).unwrap_err();
         assert!(matches!(err, AbiError::EventNotFound { .. }));
     }
@@ -631,13 +651,14 @@ mod tests {
         let from = address!("1111111111111111111111111111111111111111");
         let to = address!("2222222222222222222222222222222222222222");
 
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(address!("3333333333333333333333333333333333333333")) // Some random address
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")) // Transfer event signature
             .topic(from.into_word())
             .topic(to.into_word())
             .data(bytes!("0000000000000000000000000000000000000000000000000000000000000064"))
-            .build();
+            .build()
+            .into();
 
         let decoded = service.decode_log(&log).unwrap();
         assert_eq!(decoded.name, "Transfer");
@@ -649,7 +670,8 @@ mod tests {
         let transfer_topic =
             b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
 
-        let log = LogBuilder::new().address(contract_address).topic(transfer_topic).build();
+        let log: Log =
+            LogBuilder::new().address(contract_address).topic(transfer_topic).build().into();
         let event = service.peek_event_name(&log).unwrap();
         assert_eq!(event.name, "Transfer");
     }
@@ -661,10 +683,11 @@ mod tests {
         let transfer_topic =
             b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
 
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(address!("3333333333333333333333333333333333333333"))
             .topic(transfer_topic)
-            .build();
+            .build()
+            .into();
         let event = service.peek_event_name(&log).unwrap();
         assert_eq!(event.name, "Transfer");
     }
@@ -672,17 +695,18 @@ mod tests {
     #[test]
     fn test_peek_event_name_unknown() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("0000000000000000000000000000000000000000000000000000000000000001"))
-            .build();
+            .build()
+            .into();
         assert!(service.peek_event_name(&log).is_none());
     }
 
     #[test]
     fn test_peek_event_name_no_topics() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
-        let log = LogBuilder::new().address(contract_address).build();
+        let log: Log = LogBuilder::new().address(contract_address).build().into();
         assert!(service.peek_event_name(&log).is_none());
     }
 
@@ -693,7 +717,8 @@ mod tests {
         let tx = TransactionBuilder::new()
             .input(Bytes::from(vec![0x12, 0x34, 0x56, 0x78]))
             .to(Some(Address::default()))
-            .build();
+            .build()
+            .0;
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::FunctionNotFound { .. }));
     }
@@ -705,7 +730,8 @@ mod tests {
         let tx = TransactionBuilder::new()
             .to(Some(contract_address))
             .input(Bytes::from(vec![0x12, 0x34, 0x56, 0x78])) // Unknown selector
-            .build();
+            .build()
+            .0;
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::FunctionNotFound { .. }));
@@ -716,7 +742,7 @@ mod tests {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
 
         // Default transaction has no input data
-        let tx = TransactionBuilder::new().to(Some(contract_address)).build();
+        let tx = TransactionBuilder::new().to(Some(contract_address)).build().0;
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::InputTooShort { length: 0 }));
@@ -726,10 +752,11 @@ mod tests {
     fn test_decode_log_for_unknown_event() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
 
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("0000000000000000000000000000000000000000000000000000000000000001"))
-            .build();
+            .build()
+            .into();
         let err = service.decode_log(&log).unwrap_err();
         assert!(matches!(err, AbiError::EventNotFound { .. }));
     }
@@ -737,7 +764,7 @@ mod tests {
     #[test]
     fn test_decode_log_with_no_topics() {
         let (service, contract_address) = setup_abi_service_with_abi("erc20", erc20_abi_json());
-        let log = LogBuilder::new().address(contract_address).build();
+        let log: Log = LogBuilder::new().address(contract_address).build().into();
         let err = service.decode_log(&log).unwrap_err();
         assert!(matches!(err, AbiError::LogHasNoTopics { .. }));
     }
@@ -747,7 +774,7 @@ mod tests {
         let service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
 
         // Contract creation transactions have `to` as None.
-        let tx = TransactionBuilder::new().to(None).build();
+        let tx = TransactionBuilder::new().to(None).build().0;
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::ContractCreation));
@@ -763,7 +790,8 @@ mod tests {
         let tx = TransactionBuilder::new()
             .to(Some(contract_address))
             .input(Bytes::from(input_data))
-            .build();
+            .build()
+            .0;
 
         let err = service.decode_function_input(&tx).unwrap_err();
         assert!(matches!(err, AbiError::DecodingError { .. }));
@@ -776,13 +804,14 @@ mod tests {
         let from = address!("1111111111111111111111111111111111111111");
         let to = address!("2222222222222222222222222222222222222222");
 
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .topic(from.into_word())
             .topic(to.into_word())
             .data(bytes!("00000001"))
-            .build();
+            .build()
+            .into();
 
         let err = service.decode_log(&log).unwrap_err();
         assert!(matches!(err, AbiError::DecodingError { .. }));
@@ -844,13 +873,14 @@ mod tests {
 
         // This log has the "Transfer" event signature, which is in the global ABI,
         // but not in the address-specific ABI.
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(contract_address)
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .topic(from.into_word())
             .topic(to.into_word())
             .data(bytes!("0000000000000000000000000000000000000000000000000000000000000064"))
-            .build();
+            .build()
+            .into();
 
         // The service should fail to decode with the specific ABI and fallback to the
         // global one.
@@ -864,11 +894,12 @@ mod tests {
         service.add_global_abi("erc20").unwrap();
 
         // Log with correct "Transfer" signature but malformed data
-        let log = LogBuilder::new()
+        let log: Log = LogBuilder::new()
             .address(address!("3333333333333333333333333333333333333333"))
             .topic(b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"))
             .data(bytes!("00000001")) // Malformed data
-            .build();
+            .build()
+            .into();
 
         let err = service.decode_log(&log).unwrap_err();
         assert!(matches!(err, AbiError::DecodingError { .. }));
@@ -903,7 +934,8 @@ mod tests {
         let tx = TransactionBuilder::new()
             .to(Some(contract_address))
             .input(Bytes::from(input_data))
-            .build();
+            .build()
+            .0;
 
         // The service should fail to decode with the specific ABI and fallback to the
         // global one.

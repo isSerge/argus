@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use alloy::{json_abi::JsonAbi, primitives::Address};
 use argus_abi::AbiService;
-pub use argus_abi::test_utils::erc20_abi_json;
+pub use argus_abi::erc20_abi_json;
 use argus_core::{
     config::RhaiConfig,
     models::{NetworkId, action::ActionConfig},

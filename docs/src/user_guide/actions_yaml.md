@@ -53,6 +53,8 @@ The `webhook` action sends a generic HTTP POST request to a specified URL. This 
       body: "A match was detected on block {{ block_number }} for tx: {{ transaction_hash }}"
 ```
 
+> **Tip:** To forward alerts to external message brokers such as Kafka or RabbitMQ, point a `webhook` action at an HTTP bridge (e.g., Kafka REST Proxy, Redpanda Connect, or RabbitMQ's HTTP API).
+
 ### Slack
 
 Sends a message to a Slack channel via an Incoming Webhook.

@@ -69,7 +69,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub rpc_retry_config: RpcRetryConfig,
 
-    /// Shared HTTP client settings reused by all network-facing components.
+    /// Base HTTP client settings shared by webhook actions in `ActionDispatcher`.
     #[serde(default)]
     pub http_base_config: BaseHttpClientConfig,
 

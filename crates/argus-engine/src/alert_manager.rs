@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 /// notifications to the Outbox for delivery by the OutboxProcessor
 #[derive(Debug)]
 pub struct AlertManager<K: KeyValueStore, O: OutboxRepository = K> {
-    /// Backing store from which throttle and aggregation state is restored at construction
+    /// Backing store for throttle/aggregation state: restored at construction, persisted in `sync_states_to_db`
     kv_store: Arc<K>,
 
     /// Receives notification writes; alerts are never delivered directly through it
@@ -59,11 +59,12 @@ pub enum AlertManagerError {
 }
 
 impl<T: KeyValueStore + OutboxRepository> AlertManager<T, T> {
+    /// Creates an AlertManager backed by one store serving as both its KV store and its outbox
     pub async fn new(
-        state_repository: Arc<T>,
+        repo: Arc<T>,
         actions: Arc<HashMap<String, ActionConfig>>,
     ) -> Result<Self, AlertManagerError> {
-        Self::with_stores(state_repository.clone(), state_repository, actions).await
+        Self::with_stores(repo.clone(), repo, actions).await
     }
 }
 

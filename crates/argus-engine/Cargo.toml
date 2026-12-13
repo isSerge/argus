@@ -34,7 +34,6 @@ tracing.workspace = true
 argus-abi = { workspace = true, features = ["test-utils"] }
 argus-monitor = { workspace = true, features = ["test-utils"] }
 argus-core = { workspace = true, features = ["test-utils"] }
-argus-store.workspace = true
 mockall.workspace = true
 num-bigint.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

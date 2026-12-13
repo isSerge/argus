@@ -67,8 +67,7 @@ impl<T: KeyValueStore + OutboxRepository> AlertManager<T, T> {
 }
 
 impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
-    /// Creates a new `AlertManager` with separate KV and outbox stores.
-    pub async fn with_stores(
+    async fn with_stores(
         kv_store: Arc<K>,
         outbox_repo: Arc<O>,
         actions: Arc<HashMap<String, ActionConfig>>,

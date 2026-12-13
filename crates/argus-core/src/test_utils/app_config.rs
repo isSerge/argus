@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use url::Url;
 
-use crate::config::{AppConfig, InitialStartBlock};
+use crate::config::AppConfig;
 use crate::models::NetworkId;
 
 impl AppConfig {
@@ -75,18 +75,8 @@ impl AppConfigBuilder {
         self
     }
 
-    pub fn initial_start_block(mut self, block: InitialStartBlock) -> Self {
-        self.config.initial_start_block = block;
-        self
-    }
-
     pub fn concurrency(mut self, concurrency: u64) -> Self {
         self.config.concurrency = concurrency;
-        self
-    }
-
-    pub fn log_chunk_size(mut self, log_chunk_size: u64) -> Self {
-        self.config.log_chunk_size = log_chunk_size;
         self
     }
 }

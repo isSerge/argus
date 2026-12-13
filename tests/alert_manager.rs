@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use argus_core::{
-    config::OutboxConfig,
+    config::{BaseHttpClientConfig, OutboxConfig},
     models::{
         NotificationMessage,
         action::{ActionConfig, ActionPolicy, AggregationPolicy, ThrottlePolicy},
@@ -13,7 +13,7 @@ use argus_core::{
     persistence::traits::KeyValueStore,
     test_utils::{ActionBuilder, create_test_monitor_match},
 };
-use argus_dispatch::{ActionDispatcher, http_client::HttpClientPool};
+use argus_dispatch::ActionDispatcher;
 use argus_engine::{alert_manager::AlertManager, outbox_processor::OutboxProcessor};
 use argus_store::SqliteStateRepository;
 use tokio::time::sleep;
@@ -34,7 +34,7 @@ fn create_monitor_match(monitor_name: &str, action_name: &str) -> MonitorMatch {
 // Helper to build the dispatcher
 async fn create_dispatcher(actions: HashMap<String, ActionConfig>) -> Arc<ActionDispatcher> {
     let actions_arc = Arc::new(actions);
-    Arc::new(ActionDispatcher::new(actions_arc, Arc::new(HttpClientPool::default())).await.unwrap())
+    Arc::new(ActionDispatcher::new(actions_arc, BaseHttpClientConfig::default()).await.unwrap())
 }
 
 // Helper to build the AlertManager

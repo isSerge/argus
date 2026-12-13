@@ -4,7 +4,7 @@ use omnihook::OmnihookError;
 use thiserror::Error;
 
 use crate::{
-    http_client::HttpClientPoolError, publisher::PublisherError, template::TemplateServiceError,
+    http_client::HttpClientError, publisher::PublisherError, template::TemplateServiceError,
 };
 
 /// Defines the possible errors that can occur within the notification service.
@@ -33,7 +33,7 @@ pub enum ActionDispatcherError {
 
     /// An error originating from the HTTP client pool.
     #[error("HTTP client error")]
-    HttpClientError(#[from] HttpClientPoolError),
+    HttpClientError(#[from] HttpClientError),
 
     /// An error from the underlying `reqwest` or `reqwest_middleware`
     /// libraries.

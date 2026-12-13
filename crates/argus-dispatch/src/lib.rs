@@ -7,6 +7,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use argus_core::config::BaseHttpClientConfig;
 use argus_core::models::{
     action::{ActionConfig, ActionTypeConfig},
     monitor_match::MonitorMatch,
@@ -75,12 +76,14 @@ impl ActionDispatcher {
     ///
     /// * `actions` - A vector of `ActionConfig` loaded and validated at
     ///   application startup.
-    /// * `client_pool` - A shared pool of HTTP clients.
+    /// * `base_http_config` - Configuration for the base HTTP clients used by
+    ///   webhook actions.
     pub async fn new(
         action_configs: Arc<HashMap<String, ActionConfig>>,
-        client_pool: Arc<HttpClientPool>,
+        base_http_config: BaseHttpClientConfig,
     ) -> Result<Self, ActionDispatcherError> {
         let template_service = Arc::new(TemplateService::new());
+        let mut client_pool = HttpClientPool::new(base_http_config);
         let mut actions: HashMap<String, ActionType> = HashMap::new();
 
         for (name, config) in action_configs.iter() {
@@ -151,10 +154,10 @@ impl ActionDispatcher {
                 | ActionTypeConfig::Telegram(_) => {
                     // This unwrap is safe because we've already filtered non-webhook types
                     let components = config.config.as_webhook_components().unwrap();
-                    let http_client = client_pool.get_or_create(&components.retry_policy).await?;
+                    let http_client = client_pool.get_or_create(&components.retry_policy)?;
                     ActionType::Webhook(Box::new(WebhookAction::try_new(
                         components,
-                        http_client,
+                        Arc::new(http_client),
                         template_service.clone(),
                     )?))
                 }
@@ -224,7 +227,7 @@ mod tests {
 
     use alloy::primitives::{TxHash, address};
     use argus_core::{
-        config::HttpRetryConfig,
+        config::{BaseHttpClientConfig, HttpRetryConfig},
         models::{
             action::{
                 ActionTypeConfig, DiscordConfig, GenericWebhookConfig, SlackConfig, StdoutConfig,
@@ -263,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn test_missing_action_error() {
         let service =
-            ActionDispatcher::new(Arc::new(HashMap::new()), Arc::new(HttpClientPool::default()))
+            ActionDispatcher::new(Arc::new(HashMap::new()), BaseHttpClientConfig::default())
                 .await
                 .unwrap();
 
@@ -387,7 +390,7 @@ mod tests {
             [(action_config.name.clone(), action_config)].into_iter().collect::<HashMap<_, _>>(),
         );
         let service =
-            ActionDispatcher::new(configs, Arc::new(HttpClientPool::default())).await.unwrap();
+            ActionDispatcher::new(configs, BaseHttpClientConfig::default()).await.unwrap();
 
         service.shutdown().await; // must not panic
     }
@@ -406,7 +409,7 @@ mod tests {
             [(action_config.name.clone(), action_config)].into_iter().collect::<HashMap<_, _>>(),
         );
 
-        let result = ActionDispatcher::new(configs, Arc::new(HttpClientPool::default())).await;
+        let result = ActionDispatcher::new(configs, BaseHttpClientConfig::default()).await;
 
         assert!(matches!(
             result,

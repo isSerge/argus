@@ -22,7 +22,7 @@ use argus_core::{
     models::{action::ActionConfig, monitor::MonitorConfig},
     persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
 };
-use argus_dispatch::{ActionDispatcher, http_client::HttpClientPool, template::TemplateService};
+use argus_dispatch::{ActionDispatcher, template::TemplateService};
 use argus_engine::{alert_manager::AlertManager, filtering::RhaiFilteringEngine};
 use argus_monitor::{MonitorManager, MonitorValidator};
 use argus_providers::rpc::create_provider;
@@ -61,9 +61,6 @@ pub struct AppContext<T: AppRepository + KeyValueStore + OutboxRepository> {
 
     /// The filtering engine for evaluating blockchain data against monitors.
     pub filtering_engine: Arc<RhaiFilteringEngine>,
-
-    /// The HTTP client pool for making HTTP requests.
-    pub http_client_pool: Arc<HttpClientPool>,
 
     /// The action dispatcher for executing actions.
     pub action_dispatcher: Arc<ActionDispatcher>,
@@ -181,8 +178,6 @@ impl AppContextBuilder {
             monitor_manager.clone(),
         ));
 
-        let http_client_pool = Arc::new(HttpClientPool::new(config.http_base_config.clone()));
-
         tracing::debug!(network_id = %config.network_id, "Loading actions from database for action dispatcher...");
         let actions = repo.get_actions(&config.network_id).await.map_err(|e| {
             AppContextError::Initialization(InitializationError::ActionLoad(format!(
@@ -198,13 +193,13 @@ impl AppContextBuilder {
             Arc::new(actions.into_iter().map(|t| (t.name.clone(), t)).collect());
 
         let action_dispatcher = Arc::new(
-            ActionDispatcher::new(actions_map.clone(), http_client_pool.clone()).await.map_err(
-                |e| {
+            ActionDispatcher::new(actions_map.clone(), config.http_base_config.clone())
+                .await
+                .map_err(|e| {
                     AppContextError::Initialization(InitializationError::ActionLoad(format!(
                         "Failed to initialize action dispatcher: {e}"
                     )))
-                },
-            )?,
+                })?,
         );
 
         let alert_manager = AlertManager::new(repo.clone(), actions_map).await.map_err(|e| {
@@ -232,7 +227,6 @@ impl AppContextBuilder {
             template_service,
             monitor_manager,
             filtering_engine,
-            http_client_pool,
             action_dispatcher,
             alert_manager: Arc::new(alert_manager),
             monitor_validator,

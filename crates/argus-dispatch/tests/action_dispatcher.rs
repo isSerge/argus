@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use argus_core::config::HttpRetryConfig;
+use argus_core::config::{BaseHttpClientConfig, HttpRetryConfig};
 use argus_core::models::NotificationMessage;
 use argus_core::models::action::{ActionConfig, ActionTypeConfig, DiscordConfig};
 use argus_core::models::monitor_match::MonitorMatch;
 use argus_core::test_utils::{ActionBuilder, create_test_monitor_match};
-use argus_dispatch::{ActionDispatcher, ActionPayload, http_client::HttpClientPool};
+use argus_dispatch::{ActionDispatcher, ActionPayload};
 use serde_json::json;
 use url::Url;
 
@@ -58,9 +58,9 @@ async fn test_kafka_action_success() {
         .kafka_config(&mock_cluster.bootstrap_servers(), topic)
         .build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions = Arc::new(vec![kafka_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         1,
@@ -95,9 +95,9 @@ async fn test_kafka_action_failure() {
     let kafka_action =
         ActionBuilder::new("test_kafka_failure").kafka_config("127.0.0.1:1", "test-topic").build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions = Arc::new(vec![kafka_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         1,
@@ -173,10 +173,10 @@ async fn test_rabbitmq_action_success() {
         .rabbitmq_config(rabbitmq_uri, exchange, routing_key)
         .build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions =
         Arc::new(vec![rabbitmq_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         1,
@@ -213,10 +213,10 @@ async fn test_rabbitmq_action_failure() {
         .rabbitmq_config("amqp://guest:guest@127.0.0.1:1/%2f", "test-exchange", "test-key")
         .build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions =
         Arc::new(vec![rabbitmq_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         1,
@@ -250,9 +250,9 @@ async fn test_nats_action_success() {
 
     let nats_action = ActionBuilder::new("test_nats").nats_config(nats_uri, subject).build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions = Arc::new(vec![nats_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         1,
@@ -287,9 +287,9 @@ async fn test_nats_action_failure() {
         .nats_config("nats://127.0.0.1:1", "test-subject")
         .build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions = Arc::new(vec![nats_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         1,
@@ -339,10 +339,10 @@ async fn test_webhook_action_success() {
         .create_async()
         .await;
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions =
         Arc::new(vec![mock_discord_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = create_test_monitor_match("Test Monitor", "test_discord");
 
@@ -357,9 +357,9 @@ async fn test_webhook_action_success() {
 async fn test_stdout_action_success() {
     let stdout_action = ActionBuilder::new("test_stdout").stdout_config(None).build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions = Arc::new(vec![stdout_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = create_test_monitor_match("Test Monitor", "test_stdout");
 
@@ -390,10 +390,10 @@ async fn test_failure_with_retryable_error() {
         .create_async()
         .await;
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions =
         Arc::new(vec![mock_discord_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         2,
@@ -434,10 +434,10 @@ async fn test_failure_with_non_retryable_error() {
         .create_async()
         .await;
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions =
         Arc::new(vec![mock_discord_action].into_iter().map(|n| (n.name.clone(), n)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         3,
@@ -469,10 +469,10 @@ async fn test_failure_with_invalid_url() {
         })
         .build();
 
-    let http_client_pool = Arc::new(HttpClientPool::default());
+    let base_http_config = BaseHttpClientConfig::default();
     let actions =
         Arc::new(vec![mock_discord_action].into_iter().map(|t| (t.name.clone(), t)).collect());
-    let action_dispatcher = ActionDispatcher::new(actions, http_client_pool).await.unwrap();
+    let action_dispatcher = ActionDispatcher::new(actions, base_http_config).await.unwrap();
 
     let monitor_match = MonitorMatch::builder(
         4,

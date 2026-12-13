@@ -670,8 +670,7 @@ mod tests {
         let transfer_topic =
             b256!("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
 
-        let log =
-            LogBuilder::new().address(contract_address).topic(transfer_topic).build().into();
+        let log = LogBuilder::new().address(contract_address).topic(transfer_topic).build().into();
         let event = service.peek_event_name(&log).unwrap();
         assert_eq!(event.name, "Transfer");
     }

@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-# Enable test helpers (mock implementations of traits).
-# Add this feature to dev-dependencies in crates that need mocks.
+# Enable test helpers (trait mocks and test builders).
+# Add this feature to dev-dependencies in crates that need them.
 test-utils = ["dep:mockall"]
 
 [dependencies]

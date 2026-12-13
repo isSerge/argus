@@ -35,8 +35,8 @@ impl Default for RpcRetryConfig {
     fn default() -> Self {
         Self {
             max_retry: 10,
-            backoff_ms: 2000,
-            compute_units_per_second: 300,
+            backoff_ms: 3000,
+            compute_units_per_second: 150,
             avg_compute_unit_cost: DEFAULT_AVG_COMPUTE_UNIT_COST,
         }
     }
@@ -69,16 +69,15 @@ mod tests {
 
     #[test]
     fn test_rpc_retry_config_without_custom_values_uses_default() {
-        let default_config = RpcRetryConfig::default();
         let yaml = ""; // Empty YAML, so defaults should be used
 
         let builder =
             Config::builder().add_source(config::File::from_str(yaml, config::FileFormat::Yaml));
         let config: RpcRetryConfig = builder.build().unwrap().try_deserialize().unwrap();
 
-        assert_eq!(config.max_retry, default_config.max_retry);
-        assert_eq!(config.backoff_ms, default_config.backoff_ms);
-        assert_eq!(config.compute_units_per_second, default_config.compute_units_per_second);
-        assert_eq!(config.avg_compute_unit_cost, default_config.avg_compute_unit_cost);
+        assert_eq!(config.max_retry, 10);
+        assert_eq!(config.backoff_ms, 3000);
+        assert_eq!(config.compute_units_per_second, 150);
+        assert_eq!(config.avg_compute_unit_cost, 75);
     }
 }

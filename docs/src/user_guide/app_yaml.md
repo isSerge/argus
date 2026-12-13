@@ -172,8 +172,8 @@ These settings control the behavior of the client used to communicate with the E
 ```yaml
 rpc_retry_config:
   max_retry: 10
-  backoff_ms: 2000
-  compute_units_per_second: 300
+  backoff_ms: 3000
+  compute_units_per_second: 150
   avg_compute_unit_cost: 75
 ```
 
@@ -192,7 +192,7 @@ The budget is shared across **all** configured `rpc_urls`, so match it to the *s
 | :--- | :--- |
 | Public / community endpoints (1rpc.io, llamarpc, mevblocker, …) | 100–250 |
 | Infura Free (~200 CU/s) | 200 |
-| Alchemy Free (330 CU/s) | 330 |
+| Alchemy Free (330 CU/s nominal; leave headroom for bursts) | 150–250 |
 | Alchemy Growth (1,320 CU/s) | 1320 |
 | Paid / dedicated nodes | 1000+ (per your contract) |
 
@@ -200,28 +200,6 @@ Notes:
 
 - Costs are method-weighted: `eth_getBlockByNumber` ≈ 16 CU, but wide `eth_getLogs` ranges and receipt fetches can cost 50–75+ CU. For log-heavy monitoring, either raise `avg_compute_unit_cost` or lower the budget accordingly.
 - **Fast chains** (BSC ~0.5 s, Polygon/Base/OP ~2 s, Arbitrum ≤1 s) issue more `eth_getBlockByNumber`/`eth_getLogs`/`eth_getTransactionReceipt` calls per real-time second than Ethereum. If you see self-throttling in logs (`backing off due to rate limit`) while your provider reports low CU utilization, raise the budget; if you see 429s from the provider, lower it (a client-side budget cannot protect per-host limits when several endpoints share the list).
-
-### HTTP Client Settings (`http_retry_config`)
-
-These settings control the retry behavior of the internal HTTP client, which is used for sending webhook notifications.
-
-**Default Configuration:**
-```yaml
-http_retry_config:
-  max_retries: 3
-  initial_backoff_ms: 250
-  max_backoff_secs: 10
-  base_for_backoff: 2
-  jitter: full
-```
-
-| Parameter | Description |
-| :--- | :--- |
-| `max_retries` | The maximum number of retries for a failing HTTP request. |
-| `initial_backoff_ms` | The initial backoff delay in milliseconds for HTTP retries. |
-| `max_backoff_secs` | The maximum backoff delay in seconds for HTTP retries. |
-| `base_for_backoff` | The base for the exponential backoff calculation. |
-| `jitter` | The jitter to apply to the backoff (`none` or `full`). |
 
 ### Rhai Script Engine Settings (`rhai`)
 

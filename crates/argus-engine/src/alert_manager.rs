@@ -415,7 +415,8 @@ mod tests {
 
     use super::*;
 
-    /// Combined mock implementing both KeyValueStore and AppRepository
+    // TODO: AlertManager only calls `enqueue_outbox_batch` on `AppRepository`;
+    // split its storage bound (narrow `OutboxSink` trait or separate KV/repo params) to delete `CombinedMock`.
     #[derive(Debug)]
     struct CombinedMock {
         kv_mock: MockKeyValueStore,

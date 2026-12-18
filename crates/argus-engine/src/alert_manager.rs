@@ -959,14 +959,7 @@ mod tests {
         // Log-and-continue: a failed enqueue must not surface as an error.
         assert!(first_result.is_ok());
         assert!(second_result.is_ok());
-        assert!(
-            alert_manager
-                .aggregation_states
-                .get(&action_name)
-                .unwrap()
-                .matches
-                .is_empty()
-        );
+        assert!(alert_manager.aggregation_states.get(&action_name).unwrap().matches.is_empty());
     }
 
     #[tokio::test]

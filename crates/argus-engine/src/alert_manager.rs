@@ -292,6 +292,7 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
     ) -> Result<(), AlertManagerError> {
         let current_time = chrono::Utc::now();
         let mut payloads_to_dispatch = Vec::new();
+        let mut drained: Vec<(String, Vec<MonitorMatch>)> = Vec::new();
 
         {
             // Scope the DashMap iterator
@@ -318,12 +319,15 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
                 match &action_config.policy {
                     Some(ActionPolicy::Aggregation(policy)) => {
                         if force || current_time > state.window_start_time + policy.window_secs {
-                            let payload = ActionPayload::Aggregated {
-                                action_name: action_name.clone(),
-                                matches: std::mem::take(&mut state.matches), // Drain matches safely
+                            let matches = std::mem::take(&mut state.matches);
+                            // Kept to restore the window if the enqueue fails; `enqueue_outbox_batch`
+                            // consumes the payload.
+                            drained.push((action_name.clone(), matches.clone()));
+                            payloads_to_dispatch.push(ActionPayload::Aggregated {
+                                action_name,
+                                matches,
                                 template: policy.template.clone(),
-                            };
-                            payloads_to_dispatch.push(payload);
+                            });
                         }
                     }
                     _ => {
@@ -339,16 +343,25 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
         } // End of DashMap scope
 
         // Dispatch all expired windows in a batch
-        if !payloads_to_dispatch.is_empty()
-            && let Err(e) = self.dispatch_payloads_batch(payloads_to_dispatch).await
-        {
+        if let Err(e) = self.dispatch_payloads_batch(payloads_to_dispatch).await {
             tracing::error!("Failed to send aggregated notifications batch: {}", e);
+            self.restore_drained_windows(drained);
         }
 
         // Periodically sync all memory states to SQLite
         self.sync_states_to_db().await?;
 
         Ok(())
+    }
+
+    /// Puts back windows whose enqueue failed, ahead of matches that arrived in flight.
+    /// `window_start_time` is left as is, so an idle expired window retries on the next tick.
+    fn restore_drained_windows(&self, drained: Vec<(String, Vec<MonitorMatch>)>) {
+        for (action_name, mut matches) in drained {
+            let mut state = self.aggregation_states.entry(action_name).or_default();
+            matches.append(&mut state.matches);
+            state.matches = matches;
+        }
     }
 
     /// Explicitly sync memory to DB
@@ -851,6 +864,109 @@ mod tests {
 
         // Assert
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_expired_windows_enqueue_failure_restores_and_retries() {
+        // Arrange
+        let action_name = "Aggregation Action".to_string();
+        let aggregation_policy = AggregationPolicy {
+            window_secs: Duration::from_secs(1),
+            template: NotificationMessage {
+                title: "Aggregated Alert: {{ monitor_name }}".to_string(),
+                body: "{{ matches | length }} events detected.".to_string(),
+            },
+        };
+
+        let action_config = ActionBuilder::new(&action_name)
+            .discord_config("http://example.com")
+            .policy(ActionPolicy::Aggregation(aggregation_policy))
+            .build();
+
+        let mut actions = HashMap::new();
+        actions.insert(action_name.to_string(), action_config.clone());
+
+        let mut kv_mock = MockKeyValueStore::new();
+
+        kv_mock
+            .expect_get_all_json_states_by_prefix::<ThrottleState>()
+            .with(eq("throttle_state:"))
+            .returning(|_| Ok(vec![]));
+
+        let monitor_match1 = create_monitor_match(action_name.clone());
+        let monitor_match2 = create_monitor_match(action_name.clone());
+        let expired_state = AggregationState {
+            matches: vec![monitor_match1.clone(), monitor_match2.clone()],
+            window_start_time: Utc::now() - chrono::Duration::seconds(5),
+        };
+
+        let action_name_clone = action_name.clone();
+        kv_mock
+            .expect_get_all_json_states_by_prefix::<AggregationState>()
+            .with(eq("aggregation_state:"))
+            .times(1)
+            .returning(move |_| {
+                Ok(vec![(
+                    format!("aggregation_state:{}", action_name_clone),
+                    expired_state.clone(),
+                )])
+            });
+
+        // Synced state keeps both matches after the failed enqueue, and is empty after the retry.
+        let state_key = format!("aggregation_state:{}", action_name);
+        kv_mock
+            .expect_set_json_state::<AggregationState>()
+            .withf(move |key, state| key == state_key.as_str() && state.matches.len() == 2)
+            .times(1)
+            .returning(|_, _| Ok(()));
+        let state_key = format!("aggregation_state:{}", action_name);
+        kv_mock
+            .expect_set_json_state::<AggregationState>()
+            .withf(move |key, state| key == state_key.as_str() && state.matches.is_empty())
+            .times(1)
+            .returning(|_, _| Ok(()));
+
+        // The retry must carry the same two matches, not duplicates restored on
+        // top of the original window.
+        let enqueue_calls = std::sync::atomic::AtomicUsize::new(0);
+        let mut repo_mock = MockOutboxRepository::new();
+        repo_mock
+            .expect_enqueue_outbox_batch()
+            .times(2)
+            .withf(|items: &Vec<(String, ActionPayload)>| {
+                items.len() == 1
+                    && items[0].0 == "Aggregation Action"
+                    && matches!(&items[0].1, ActionPayload::Aggregated { matches, .. } if matches.len() == 2)
+            })
+            .returning(move |_| {
+                use std::sync::atomic::Ordering;
+                if enqueue_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(PersistenceError::OperationFailed(
+                        "Database insertion failed".to_string(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            });
+
+        let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
+
+        // Act
+        let first_result = alert_manager.check_and_dispatch_expired_windows(false).await;
+        let second_result = alert_manager.check_and_dispatch_expired_windows(false).await;
+
+        // Assert
+        // Log-and-continue: a failed enqueue must not surface as an error.
+        assert!(first_result.is_ok());
+        assert!(second_result.is_ok());
+        assert!(
+            alert_manager
+                .aggregation_states
+                .get(&action_name)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
     }
 
     #[tokio::test]

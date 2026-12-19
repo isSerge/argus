@@ -99,9 +99,7 @@ impl Drop for DrainedWindows<'_> {
             // A re-delivered copy of a drained match slips past `handle_aggregation`'s dedup while
             // the window is empty.
             state.matches.retain(|m| !window.matches.iter().any(|d| d.id == m.id));
-            let mut matches = window.matches;
-            matches.append(&mut state.matches);
-            state.matches = matches;
+            state.matches.splice(..0, window.matches);
             state.window_start_time = window.window_start_time;
         }
     }
@@ -511,6 +509,12 @@ mod tests {
         )
         .decoded_call(None)
         .build()
+    }
+
+    /// Match ids embed the transaction hash and fixture matches differ only by it, so this stands
+    /// in for the id sequence.
+    fn tx_hashes(matches: &[MonitorMatch]) -> Vec<TxHash> {
+        matches.iter().map(|m| m.transaction_hash).collect()
     }
 
     /// Helper to mock standard DB responses for AlertManager::new (empty
@@ -976,7 +980,7 @@ mod tests {
 
         // Simulate an existing aggregation state with an EXPIRED window
         let monitor_match1 = create_monitor_match(action_name.clone());
-        let monitor_match2 = create_monitor_match(action_name.clone());
+        let monitor_match2 = create_monitor_match_with_tx(action_name.clone(), 7);
         let expired_state = AggregationState {
             matches: vec![monitor_match1.clone(), monitor_match2.clone()],
             window_start_time: Utc::now() - chrono::Duration::seconds(5),
@@ -1004,7 +1008,16 @@ mod tests {
 
         // Expect enqueue_outbox_batch to be called once for the aggregated payload
         let mut repo_mock = MockOutboxRepository::new();
-        repo_mock.expect_enqueue_outbox_batch().times(1).returning(|_| Ok(()));
+        repo_mock
+            .expect_enqueue_outbox_batch()
+            .withf(|items: &Vec<(String, ActionPayload)>| {
+                items.len() == 1
+                    && items[0].0 == "Aggregation Action"
+                    && matches!(&items[0].1, ActionPayload::Aggregated { matches, .. }
+                        if tx_hashes(matches) == [TxHash::default(), TxHash::with_last_byte(7)])
+            })
+            .times(1)
+            .returning(|_| Ok(()));
 
         let alert_manager = create_alert_manager(actions, kv_mock, repo_mock).await;
 
@@ -1043,7 +1056,7 @@ mod tests {
             .returning(|_| Ok(vec![]));
 
         let monitor_match1 = create_monitor_match(action_name.clone());
-        let monitor_match2 = create_monitor_match(action_name.clone());
+        let monitor_match2 = create_monitor_match_with_tx(action_name.clone(), 7);
         let expired_state = AggregationState {
             matches: vec![monitor_match1.clone(), monitor_match2.clone()],
             window_start_time: Utc::now() - chrono::Duration::seconds(5),
@@ -1065,7 +1078,11 @@ mod tests {
         let state_key = format!("aggregation_state:{}", action_name);
         kv_mock
             .expect_set_json_state::<AggregationState>()
-            .withf(move |key, state| key == state_key.as_str() && state.matches.len() == 2)
+            .withf(move |key, state| {
+                key == state_key.as_str()
+                    && tx_hashes(&state.matches)
+                        == [TxHash::default(), TxHash::with_last_byte(7)]
+            })
             .times(1)
             .returning(|_, _| Ok(()));
         let state_key = format!("aggregation_state:{}", action_name);
@@ -1085,7 +1102,8 @@ mod tests {
             .withf(|items: &Vec<(String, ActionPayload)>| {
                 items.len() == 1
                     && items[0].0 == "Aggregation Action"
-                    && matches!(&items[0].1, ActionPayload::Aggregated { matches, .. } if matches.len() == 2)
+                    && matches!(&items[0].1, ActionPayload::Aggregated { matches, .. }
+                        if tx_hashes(matches) == [TxHash::default(), TxHash::with_last_byte(7)])
             })
             .returning(move |_| {
                 use std::sync::atomic::Ordering;
@@ -1147,7 +1165,8 @@ mod tests {
         assert!(matches!(
             delivered.as_slice(),
             [(name, ActionPayload::Aggregated { matches, .. })]
-                if name == &AGGREGATION_ACTION && matches.len() == 2
+                if name == &AGGREGATION_ACTION
+                    && tx_hashes(matches) == [TxHash::default(), TxHash::with_last_byte(7)]
         ));
     }
 
@@ -1168,7 +1187,8 @@ mod tests {
             .expect_set_json_state::<AggregationState>()
             .withf(move |key, state| {
                 key == sync_key.as_str()
-                    && state.matches.len() == 3
+                    && tx_hashes(&state.matches)
+                        == [TxHash::default(), TxHash::with_last_byte(7), TxHash::with_last_byte(9)]
                     && state.window_start_time == overdue_start
             })
             .times(1)
@@ -1200,8 +1220,10 @@ mod tests {
             panic!("expected one aggregated payload, got {delivered:?}");
         };
         assert_eq!(delivered.len(), 1);
-        assert_eq!(matches.len(), 3);
-        assert_eq!(matches[2].transaction_hash, TxHash::with_last_byte(9));
+        assert_eq!(
+            tx_hashes(matches),
+            [TxHash::default(), TxHash::with_last_byte(7), TxHash::with_last_byte(9)]
+        );
     }
 
     #[tokio::test]
@@ -1217,7 +1239,11 @@ mod tests {
         let sync_key = format!("aggregation_state:{AGGREGATION_ACTION}");
         kv_mock
             .expect_set_json_state::<AggregationState>()
-            .withf(move |key, state| key == sync_key.as_str() && state.matches.len() == 3)
+            .withf(move |key, state| {
+                key == sync_key.as_str()
+                    && tx_hashes(&state.matches)
+                        == [TxHash::default(), TxHash::with_last_byte(7), TxHash::with_last_byte(9)]
+            })
             .times(1)
             .returning(|_, _| Ok(()));
         let sync_key = format!("aggregation_state:{AGGREGATION_ACTION}");
@@ -1247,8 +1273,11 @@ mod tests {
             panic!("expected one aggregated payload, got {delivered:?}");
         };
         let distinct_ids: HashSet<&str> = matches.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!((matches.len(), distinct_ids.len()), (3, 3));
-        assert_eq!(matches[2].transaction_hash, TxHash::with_last_byte(9));
+        assert_eq!(
+            tx_hashes(matches),
+            [TxHash::default(), TxHash::with_last_byte(7), TxHash::with_last_byte(9)]
+        );
+        assert_eq!(distinct_ids.len(), 3);
     }
 
     #[tokio::test]
@@ -1264,7 +1293,10 @@ mod tests {
         let sync_key = format!("aggregation_state:{AGGREGATION_ACTION}");
         kv_mock
             .expect_set_json_state::<AggregationState>()
-            .withf(move |key, state| key == sync_key.as_str() && state.matches.len() == 2)
+            .withf(move |key, state| {
+                key == sync_key.as_str()
+                    && tx_hashes(&state.matches) == [TxHash::default(), TxHash::with_last_byte(7)]
+            })
             .times(1)
             .returning(|_, _| {
                 Err(PersistenceError::OperationFailed("Database is locked".to_string()))
@@ -1290,7 +1322,7 @@ mod tests {
         let [(_, ActionPayload::Aggregated { matches, .. })] = delivered.as_slice() else {
             panic!("expected one aggregated payload, got {delivered:?}");
         };
-        assert_eq!(matches.len(), 2);
+        assert_eq!(tx_hashes(matches), [TxHash::default(), TxHash::with_last_byte(7)]);
     }
 
     #[tokio::test]
@@ -1306,7 +1338,10 @@ mod tests {
         let sync_key = format!("aggregation_state:{AGGREGATION_ACTION}");
         kv_mock
             .expect_set_json_state::<AggregationState>()
-            .withf(move |key, state| key == sync_key.as_str() && state.matches.len() == 2)
+            .withf(move |key, state| {
+                key == sync_key.as_str()
+                    && tx_hashes(&state.matches) == [TxHash::default(), TxHash::with_last_byte(7)]
+            })
             .times(1)
             .returning(|_, _| Ok(()));
         let outbox = Arc::new(ParkedOutbox::default());

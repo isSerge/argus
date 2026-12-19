@@ -19,7 +19,7 @@ use dashmap::DashMap;
 use thiserror::Error;
 
 mod models;
-pub use models::{DecodedCall, DecodedLog};
+pub use models::{DecodedCall, DecodedLog, dyn_sol_value_to_json, params_to_json};
 
 /// A pre-processed, cached representation of a contract's ABI.
 ///

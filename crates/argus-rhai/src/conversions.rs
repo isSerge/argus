@@ -39,48 +39,6 @@ pub fn dyn_sol_value_to_rhai(value: &DynSolValue) -> Dynamic {
     }
 }
 
-/// Converts a `DynSolValue` directly to a `serde_json::Value`.
-///
-/// Large numbers (>i64/u64 range) are converted to strings to preserve
-/// precision.
-pub fn dyn_sol_value_to_json(value: &DynSolValue) -> Value {
-    match value {
-        DynSolValue::Address(a) => Value::String(a.to_checksum(None)),
-        DynSolValue::Bool(b) => Value::Bool(*b),
-        DynSolValue::Bytes(b) => Value::String(format!("0x{}", hex::encode(b))),
-        DynSolValue::FixedBytes(fb, _) => Value::String(format!("0x{}", hex::encode(fb))),
-
-        // Handle large signed integers
-        DynSolValue::Int(i, _) => {
-            // Try to fit in i64, otherwise use string
-            match i.to_string().parse::<i64>() {
-                Ok(val) => Value::Number(serde_json::Number::from(val)),
-                Err(_) => Value::String(i.to_string()),
-            }
-        }
-
-        DynSolValue::String(s) => Value::String(s.clone()),
-
-        // Handle large unsigned integers
-        DynSolValue::Uint(u, _) => {
-            // Try to fit in i64, otherwise use string
-            if *u <= U256::from(i64::MAX as u64) {
-                Value::Number(serde_json::Number::from(u.to::<u64>() as i64))
-            } else {
-                Value::String(u.to_string())
-            }
-        }
-
-        // Handle arrays and tuples
-        DynSolValue::Array(arr) | DynSolValue::FixedArray(arr) | DynSolValue::Tuple(arr) => {
-            let json_array: Vec<Value> = arr.iter().map(dyn_sol_value_to_json).collect();
-            Value::Array(json_array)
-        }
-
-        _ => Value::Null,
-    }
-}
-
 /// Builds a Rhai `Map` from log and call parameters using direct conversion.
 pub fn build_params_map(params: &[(String, DynSolValue)]) -> Map {
     let mut map = Map::new();
@@ -289,16 +247,6 @@ pub fn get_valid_decoded_call_rhai_paths() -> HashSet<String> {
     set
 }
 
-/// Builds payload data JSON from log parameters using the same conversion logic
-/// as Rhai.
-pub fn build_log_params_payload(params: &[(String, DynSolValue)]) -> Value {
-    let mut json_map = serde_json::Map::new();
-    for (name, value) in params {
-        json_map.insert(name.clone(), dyn_sol_value_to_json(value));
-    }
-    Value::Object(json_map)
-}
-
 /// Builds payload data JSON from a transaction, ensuring consistency with Rhai
 /// script data.
 pub fn build_transaction_details_payload(
@@ -450,37 +398,6 @@ mod tests {
         let function = Function::new(bytes);
         let result = dyn_sol_value_to_rhai(&DynSolValue::Function(function));
         assert!(result.is_unit());
-    }
-
-    // --- Tests for dyn_sol_value_to_json ---
-
-    #[test]
-    fn test_dyn_sol_value_to_json_numeric_types() {
-        // Small Uint becomes JSON Number
-        let result = dyn_sol_value_to_json(&DynSolValue::Uint(U256::from(123), 256));
-        assert_eq!(result, json!(123));
-
-        // Large Uint becomes JSON String
-        let large_uint = U256::from(i64::MAX as u64) + U256::from(1);
-        let result = dyn_sol_value_to_json(&DynSolValue::Uint(large_uint, 256));
-        assert_eq!(result, json!(large_uint.to_string()));
-
-        // Negative Int becomes JSON Number
-        let result = dyn_sol_value_to_json(&DynSolValue::Int(I256::try_from(-123).unwrap(), 256));
-        assert_eq!(result, json!(-123));
-
-        // Large Int becomes JSON String
-        let large_int = I256::try_from(i64::MIN as i128 - 1).unwrap();
-        let result = dyn_sol_value_to_json(&DynSolValue::Int(large_int, 256));
-        assert_eq!(result, json!(large_int.to_string()));
-    }
-
-    #[test]
-    fn test_dyn_sol_value_to_json_unhandled_variant() {
-        let bytes = [0x01; 24];
-        let function = Function::new(bytes);
-        let result = dyn_sol_value_to_json(&DynSolValue::Function(function));
-        assert_eq!(result, json!(null));
     }
 
     #[test]
@@ -771,20 +688,6 @@ mod tests {
         assert!(data.get("gas_used").is_none());
         // The final JSON should now correctly be a string.
         assert_eq!(data["gas_price"], json!(large_gas_price.to_string()));
-    }
-
-    #[test]
-    fn test_build_log_params_payload() {
-        let address = address!("0x1234567890abcdef1234567890abcdef12345678");
-        let params = vec![
-            ("amount".to_string(), DynSolValue::Uint(U256::from(5000), 256)),
-            ("recipient".to_string(), DynSolValue::Address(address)),
-        ];
-
-        let data = build_log_params_payload(&params);
-
-        assert_eq!(data["amount"], 5000);
-        assert_eq!(data["recipient"], json!(address.to_checksum(None)));
     }
 
     #[test]

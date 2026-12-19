@@ -701,7 +701,7 @@ mod tests {
 
     use alloy::{
         dyn_abi::DynSolValue,
-        primitives::{Address, B256, Bytes, U256, address, b256},
+        primitives::{Address, B256, Bytes, I256, U256, address, b256},
         sol_types::SolValue,
     };
     use argus_abi::{AbiService, create_test_abi_service, erc20_abi_json};
@@ -973,6 +973,7 @@ mod tests {
         let matches = engine.evaluate_item(&item).unwrap();
         assert_eq!(matches.len(), 1, "Should find one match for high-value transfer");
         assert_eq!(matches[0].monitor_id, 1);
+        assert_eq!(matches[0].decoded_call.as_ref().unwrap()["params"]["_value"], json!("1500"));
     }
 
     #[test]
@@ -1391,6 +1392,7 @@ mod tests {
             name: "TestEvent".to_string(),
             params: vec![
                 ("amount".to_string(), DynSolValue::Uint(U256::from(5000), 256)),
+                ("delta".to_string(), DynSolValue::Int(I256::try_from(-123).unwrap(), 256)),
                 (
                     "recipient".to_string(),
                     DynSolValue::Address(address!("0x1234567890abcdef1234567890abcdef12345678")),
@@ -1412,6 +1414,7 @@ mod tests {
                     log_details.params,
                     json!({
                         "amount": "5000",
+                        "delta": "-123",
                         "recipient": "0x1234567890AbcdEF1234567890aBcdef12345678"
                     })
                 );

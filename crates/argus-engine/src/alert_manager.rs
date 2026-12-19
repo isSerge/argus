@@ -72,8 +72,14 @@ impl<T: KeyValueStore + OutboxRepository> AlertManager<T, T> {
 /// cannot lose them.
 struct DrainedWindows<'a> {
     states: &'a DashMap<String, AggregationState>,
-    windows: Vec<(String, Vec<MonitorMatch>)>,
+    windows: Vec<DrainedWindow>,
     armed: bool,
+}
+
+struct DrainedWindow {
+    action_name: String,
+    matches: Vec<MonitorMatch>,
+    window_start_time: chrono::DateTime<chrono::Utc>,
 }
 
 impl<'a> DrainedWindows<'a> {
@@ -87,11 +93,14 @@ impl Drop for DrainedWindows<'_> {
         if !self.armed {
             return;
         }
-        for (action_name, mut matches) in self.windows.drain(..) {
-            // Restored matches go first; in-flight arrivals stay behind.
-            let mut state = self.states.entry(action_name).or_default();
+        for window in self.windows.drain(..) {
+            // Restored matches go first; in-flight arrivals stay behind and join the overdue window
+            // instead of starting a fresh one.
+            let mut state = self.states.entry(window.action_name).or_default();
+            let mut matches = window.matches;
             matches.append(&mut state.matches);
             state.matches = matches;
+            state.window_start_time = window.window_start_time;
         }
     }
 }
@@ -348,7 +357,11 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
                     Some(ActionPolicy::Aggregation(policy)) => {
                         if force || current_time > state.window_start_time + policy.window_secs {
                             let matches = std::mem::take(&mut state.matches);
-                            drained.windows.push((action_name.clone(), matches.clone()));
+                            drained.windows.push(DrainedWindow {
+                                action_name: action_name.clone(),
+                                matches: matches.clone(),
+                                window_start_time: state.window_start_time,
+                            });
                             payloads_to_dispatch.push(ActionPayload::Aggregated {
                                 action_name,
                                 matches,
@@ -506,10 +519,11 @@ mod tests {
             .unwrap()
     }
 
-    /// Outbox whose first enqueue never resolves, so a task can be aborted at that await;
-    /// later calls succeed and are recorded.
+    /// Outbox whose first enqueue parks until `release` is notified and then fails, so a task can be
+    /// aborted or interleaved at that await; later calls succeed and are recorded.
     struct ParkedOutbox {
         entered: Notify,
+        release: Notify,
         calls: AtomicUsize,
         delivered: Mutex<Vec<(String, ActionPayload)>>,
     }
@@ -522,7 +536,8 @@ mod tests {
         ) -> Result<(), PersistenceError> {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.entered.notify_one();
-                return std::future::pending().await;
+                self.release.notified().await;
+                return Err(PersistenceError::OperationFailed("Database insertion failed".to_string()));
             }
             self.delivered.lock().await.extend(items);
             Ok(())
@@ -1070,6 +1085,7 @@ mod tests {
 
         let outbox = Arc::new(ParkedOutbox {
             entered: Notify::new(),
+            release: Notify::new(),
             calls: AtomicUsize::new(0),
             delivered: Mutex::new(Vec::new()),
         });
@@ -1097,6 +1113,113 @@ mod tests {
             [(name, ActionPayload::Aggregated { matches, .. })]
                 if name == &action_name && matches.len() == 2
         ));
+    }
+
+    #[tokio::test]
+    async fn test_arrival_during_failed_enqueue_keeps_overdue_window() {
+        let action_name = "Aggregation Action".to_string();
+        let aggregation_policy = AggregationPolicy {
+            window_secs: Duration::from_secs(3600),
+            template: NotificationMessage {
+                title: "Aggregated Alert: {{ monitor_name }}".to_string(),
+                body: "{{ matches | length }} events detected.".to_string(),
+            },
+        };
+        let action_config = ActionBuilder::new(&action_name)
+            .discord_config("http://example.com")
+            .policy(ActionPolicy::Aggregation(aggregation_policy))
+            .build();
+        let mut actions = HashMap::new();
+        actions.insert(action_name.to_string(), action_config);
+
+        let overdue_start = Utc::now() - chrono::Duration::hours(2);
+        let mut kv_mock = MockKeyValueStore::new();
+        kv_mock
+            .expect_get_all_json_states_by_prefix::<ThrottleState>()
+            .with(eq("throttle_state:"))
+            .returning(|_| Ok(vec![]));
+        let key_owner = action_name.clone();
+        let expired_state = AggregationState {
+            matches: vec![
+                create_monitor_match(action_name.clone()),
+                create_monitor_match(action_name.clone()),
+            ],
+            window_start_time: overdue_start,
+        };
+        kv_mock
+            .expect_get_all_json_states_by_prefix::<AggregationState>()
+            .with(eq("aggregation_state:"))
+            .times(1)
+            .returning(move |_| {
+                Ok(vec![(format!("aggregation_state:{}", key_owner), expired_state.clone())])
+            });
+
+        let sync_key = format!("aggregation_state:{}", action_name);
+        // Unfixed, `handle_aggregation` resets the start to the arrival time and the retry waits an hour.
+        kv_mock
+            .expect_set_json_state::<AggregationState>()
+            .withf(move |key, state| {
+                key == sync_key.as_str()
+                    && state.matches.len() == 3
+                    && state.window_start_time == overdue_start
+            })
+            .times(1)
+            .returning(|_, _| Ok(()));
+        let sync_key = format!("aggregation_state:{}", action_name);
+        kv_mock
+            .expect_set_json_state::<AggregationState>()
+            .withf(move |key, state| key == sync_key.as_str() && state.matches.is_empty())
+            .times(1)
+            .returning(|_, _| Ok(()));
+
+        let outbox = Arc::new(ParkedOutbox {
+            entered: Notify::new(),
+            release: Notify::new(),
+            calls: AtomicUsize::new(0),
+            delivered: Mutex::new(Vec::new()),
+        });
+        let alert_manager = Arc::new(
+            AlertManager::with_stores(Arc::new(kv_mock), outbox.clone(), Arc::new(actions))
+                .await
+                .unwrap(),
+        );
+
+        let first_cycle = {
+            let manager = Arc::clone(&alert_manager);
+            tokio::spawn(async move { manager.check_and_dispatch_expired_windows(false).await })
+        };
+        outbox.entered.notified().await;
+        let arrival = MonitorMatch::builder(
+            1,
+            "Test Monitor".to_string(),
+            action_name.clone(),
+            123,
+            TxHash::with_last_byte(7),
+        )
+        .log_match(
+            LogDetails {
+                address: Address::default(),
+                log_index: 0,
+                name: "Test Log".to_string(),
+                params: json!({ "param1": "value1", "param2": 42 }),
+            },
+            json!({}),
+        )
+        .decoded_call(None)
+        .build();
+        alert_manager.process_matches_batch(&[arrival]).await.unwrap();
+        outbox.release.notify_one();
+        first_cycle.await.unwrap().unwrap();
+
+        alert_manager.check_and_dispatch_expired_windows(false).await.unwrap();
+        let delivered = outbox.delivered.lock().await;
+        let Some(ActionPayload::Aggregated { matches, .. }) = delivered.first().map(|(_, p)| p)
+        else {
+            panic!("expected one aggregated payload, got {delivered:?}");
+        };
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(matches.len(), 3);
+        assert_eq!(matches[2].transaction_hash, TxHash::with_last_byte(7));
     }
 
     #[tokio::test]

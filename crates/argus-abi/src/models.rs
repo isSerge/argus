@@ -112,7 +112,7 @@ mod tests {
                 json!(CHECKSUM_ADDRESS),
             ),
             ("bool", DynSolValue::Bool(true), json!(true)),
-            ("bytes", DynSolValue::Bytes(vec![0xde, 0xad].into()), json!("0xdead")),
+            ("bytes", DynSolValue::Bytes(vec![0xde, 0xad]), json!("0xdead")),
             (
                 "fixed_bytes",
                 DynSolValue::FixedBytes([0xab; 32].into(), 32),

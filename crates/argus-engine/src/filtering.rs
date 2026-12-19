@@ -99,7 +99,7 @@ use argus_core::{
 use argus_monitor::{ClassifiedMonitor, MonitorCapabilities, MonitorManager};
 use argus_rhai::{
     RhaiCompilerError,
-    conversions::{build_transaction_details_payload, build_transaction_map},
+    conversions::build_transaction_map,
     create_engine, is_execution_timeout_error,
     proxies::{CallProxy, LogProxy},
     start_timeout,
@@ -304,8 +304,7 @@ impl<'a> EvaluationContext<'a> {
         if let Some(ref details) = self.tx_details_cache {
             return details.clone();
         }
-        let details =
-            build_transaction_details_payload(&self.item.transaction, self.item.receipt.as_ref());
+        let details = self.item.transaction.details_json(self.item.receipt.as_ref());
         self.tx_details_cache = Some(details.clone());
         details
     }

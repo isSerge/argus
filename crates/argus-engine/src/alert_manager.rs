@@ -597,9 +597,7 @@ mod tests {
         let mut actions = HashMap::new();
         actions.insert(action_config.name.clone(), action_config);
         Arc::new(
-            AlertManager::with_stores(Arc::new(kv_mock), outbox, Arc::new(actions))
-                .await
-                .unwrap(),
+            AlertManager::with_stores(Arc::new(kv_mock), outbox, Arc::new(actions)).await.unwrap(),
         )
     }
 
@@ -1088,8 +1086,7 @@ mod tests {
             .expect_set_json_state::<AggregationState>()
             .withf(move |key, state| {
                 key == state_key.as_str()
-                    && tx_hashes(&state.matches)
-                        == [TxHash::default(), TxHash::with_last_byte(7)]
+                    && tx_hashes(&state.matches) == [TxHash::default(), TxHash::with_last_byte(7)]
             })
             .times(1)
             .returning(|_, _| Ok(()));
@@ -1159,7 +1156,9 @@ mod tests {
         // dispatcher mid-enqueue.
         let dispatcher = {
             let manager = Arc::clone(&alert_manager);
-            tokio::spawn(async move { manager.run_aggregation_dispatcher(Duration::from_secs(3600)).await })
+            tokio::spawn(async move {
+                manager.run_aggregation_dispatcher(Duration::from_secs(3600)).await
+            })
         };
         outbox.entered.notified().await;
         dispatcher.abort();

@@ -88,7 +88,7 @@ impl Drop for DrainedWindows<'_> {
             return;
         }
         for (action_name, mut matches) in self.windows.drain(..) {
-            // Restored matches go first; anything that arrived while the enqueue was in flight stays behind.
+            // Restored matches go first; in-flight arrivals stay behind.
             let mut state = self.states.entry(action_name).or_default();
             matches.append(&mut state.matches);
             state.matches = matches;
@@ -373,7 +373,7 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
             Ok(()) => drained.armed = false,
             Err(e) => tracing::error!("Failed to send aggregated notifications batch: {}", e),
         }
-        // Restore must precede the sync, or a crash after syncing empty loses the window.
+        // Restore before `sync_states_to_db`, which would otherwise persist the window empty.
         drop(drained);
 
         // Periodically sync all memory states to SQLite
@@ -1025,7 +1025,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatcher_aborted_at_enqueue_keeps_window_for_flush() {
-        // Matches sibling test fixtures so the drain path is seeded.
         let action_name = "Aggregation Action".to_string();
         let aggregation_policy = AggregationPolicy {
             window_secs: Duration::from_secs(1),
@@ -1080,7 +1079,8 @@ mod tests {
                 .unwrap(),
         );
 
-        // Mirrors cancellation during deploy shutdown.
+        // Mirrors `argus::supervisor::Supervisor::run`'s `join_set.shutdown()`, which aborts the
+        // dispatcher mid-enqueue.
         let dispatcher = {
             let manager = Arc::clone(&alert_manager);
             tokio::spawn(async move { manager.run_aggregation_dispatcher(Duration::from_secs(3600)).await })
@@ -1090,7 +1090,7 @@ mod tests {
         assert!(dispatcher.await.unwrap_err().is_cancelled());
         alert_manager.shutdown().await;
 
-        // Proves restoration precedes the flush rather than a sync-away.
+        // Unfixed, `AlertManager::flush` finds the window empty and never enqueues.
         let delivered = outbox.delivered.lock().await;
         assert!(matches!(
             delivered.as_slice(),

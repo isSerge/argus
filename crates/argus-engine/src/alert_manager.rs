@@ -517,6 +517,14 @@ mod tests {
         matches.iter().map(|m| m.transaction_hash).collect()
     }
 
+    // Provenance: `SqliteStateRepository::{enqueue_outbox_batch, set_json_state}` map sqlx errors via
+    // `OperationFailed(e.to_string())`; a locked database renders as "(code: 5) database is locked".
+    fn db_locked() -> PersistenceError {
+        PersistenceError::OperationFailed(
+            "error returned from database: (code: 5) database is locked".to_string(),
+        )
+    }
+
     /// Helper to mock standard DB responses for AlertManager::new (empty
     /// states)
     fn setup_default_kv_mock(kv_mock: &mut MockKeyValueStore) {
@@ -614,7 +622,7 @@ mod tests {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.entered.notify_one();
                 self.release.notified().await;
-                return Err(PersistenceError::OperationFailed("Database insertion failed".to_string()));
+                return Err(db_locked());
             }
             self.delivered.lock().await.extend(items);
             Ok(())
@@ -1108,9 +1116,7 @@ mod tests {
             .returning(move |_| {
                 use std::sync::atomic::Ordering;
                 if enqueue_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                    Err(PersistenceError::OperationFailed(
-                        "Database insertion failed".to_string(),
-                    ))
+                    Err(db_locked())
                 } else {
                     Ok(())
                 }
@@ -1298,9 +1304,7 @@ mod tests {
                     && tx_hashes(&state.matches) == [TxHash::default(), TxHash::with_last_byte(7)]
             })
             .times(1)
-            .returning(|_, _| {
-                Err(PersistenceError::OperationFailed("Database is locked".to_string()))
-            });
+            .returning(|_, _| Err(db_locked()));
         let sync_key = format!("aggregation_state:{AGGREGATION_ACTION}");
         kv_mock
             .expect_set_json_state::<AggregationState>()

@@ -386,7 +386,12 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
         // Dispatch all expired windows in a batch
         match self.dispatch_payloads_batch(payloads_to_dispatch).await {
             Ok(()) => drained.armed = false,
-            Err(e) => tracing::error!("Failed to send aggregated notifications batch: {}", e),
+            Err(e) => tracing::error!(
+                windows = drained.windows.len(),
+                matches = drained.windows.iter().map(|w| w.matches.len()).sum::<usize>(),
+                error = %e,
+                "Aggregated enqueue failed; windows restored for retry"
+            ),
         }
         // Restore before `sync_states_to_db`, which would otherwise persist the window empty.
         drop(drained);

@@ -15,10 +15,7 @@ use argus_core::models::{
     transaction_builder::TransactionBuilder,
 };
 use argus_dispatch::template::{TemplateService, TemplateServiceError};
-use argus_rhai::{
-    RhaiScriptValidationError, RhaiScriptValidationResult, RhaiScriptValidator,
-    conversions::build_transaction_details_payload,
-};
+use argus_rhai::{RhaiScriptValidationError, RhaiScriptValidationResult, RhaiScriptValidator};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -469,15 +466,15 @@ impl TemplateValidator {
 
         // Create dummy transaction using TransactionBuilder with realistic values
         // that work with common template filters (ether, decimals, etc.)
-        // Then use the same build_transaction_details_payload function as production
-        // code
+        // details_json produces the `tx` value that argus_dispatch::template::TemplateService
+        // validates against
         let tx = TransactionBuilder::new()
             .value(U256::from(1_000_000_000_000_000_000u64)) // 1 ETH in wei
             .from(Address::default())
             .to(Some(Address::default()))
             .hash(TxHash::default())
             .build();
-        let tx_details = build_transaction_details_payload(&tx, None);
+        let tx_details = tx.details_json(None);
 
         let call_params = match abi {
             Some(abi) => Self::extract_function_inputs(abi),

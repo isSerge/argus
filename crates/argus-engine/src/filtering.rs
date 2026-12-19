@@ -86,7 +86,7 @@ use std::{
 };
 
 use alloy::primitives::B256;
-use argus_abi::{AbiService, DecodedCall, DecodedLog};
+use argus_abi::{AbiService, DecodedCall, DecodedLog, params_to_json};
 use argus_core::{
     config::RhaiConfig,
     models::{
@@ -99,9 +99,7 @@ use argus_core::{
 use argus_monitor::{ClassifiedMonitor, MonitorCapabilities, MonitorManager};
 use argus_rhai::{
     RhaiCompilerError,
-    conversions::{
-        build_log_params_payload, build_transaction_details_payload, build_transaction_map,
-    },
+    conversions::build_transaction_map,
     create_engine, is_execution_timeout_error,
     proxies::{CallProxy, LogProxy},
     start_timeout,
@@ -306,8 +304,7 @@ impl<'a> EvaluationContext<'a> {
         if let Some(ref details) = self.tx_details_cache {
             return details.clone();
         }
-        let details =
-            build_transaction_details_payload(&self.item.transaction, self.item.receipt.as_ref());
+        let details = self.item.transaction.details_json(self.item.receipt.as_ref());
         self.tx_details_cache = Some(details.clone());
         details
     }
@@ -527,7 +524,7 @@ impl RhaiFilteringEngine {
         monitor: &Monitor,
         decoded_log: &DecodedLog,
     ) {
-        let log_match_payload = build_log_params_payload(&decoded_log.params);
+        let log_match_payload = params_to_json(&decoded_log.params);
         let tx_details = context.get_tx_details();
         let decoded_call_json = context.get_decoded_call_json();
         for action in &monitor.actions {
@@ -703,7 +700,8 @@ mod tests {
     use std::time::Instant;
 
     use alloy::{
-        primitives::{Address, B256, Bytes, U256, address, b256},
+        dyn_abi::DynSolValue,
+        primitives::{Address, B256, Bytes, I256, U256, address, b256},
         sol_types::SolValue,
     };
     use argus_abi::{AbiService, create_test_abi_service, erc20_abi_json};
@@ -717,6 +715,7 @@ mod tests {
         test_utils::{LogBuilder, MonitorBuilder, TransactionBuilder},
     };
     use argus_rhai::RhaiCompiler;
+    use serde_json::json;
 
     use super::*;
 
@@ -974,6 +973,7 @@ mod tests {
         let matches = engine.evaluate_item(&item).unwrap();
         assert_eq!(matches.len(), 1, "Should find one match for high-value transfer");
         assert_eq!(matches[0].monitor_id, 1);
+        assert_eq!(matches[0].decoded_call.as_ref().unwrap()["params"]["_value"], json!("1500"));
     }
 
     #[test]
@@ -1009,6 +1009,13 @@ mod tests {
         let matches = engine.evaluate_item(&item).unwrap();
         assert_eq!(matches.len(), 1, "Should find one match for high-value transfer with log");
         assert_eq!(matches[0].monitor_id, 1);
+
+        match &matches[0].match_data {
+            MatchData::Log { log_details, .. } => {
+                assert_eq!(log_details.params["value"], json!("1500"));
+            }
+            _ => panic!("Expected a log match"),
+        }
     }
 
     #[test]
@@ -1380,8 +1387,18 @@ mod tests {
         let mut context = EvaluationContext::new(&item);
 
         let monitor = MonitorBuilder::new().actions(vec!["n1".to_string()]).build();
-        let decoded_log =
-            DecodedLog { log: log.into(), name: "TestEvent".to_string(), params: vec![] };
+        let decoded_log = DecodedLog {
+            log: log.into(),
+            name: "TestEvent".to_string(),
+            params: vec![
+                ("amount".to_string(), DynSolValue::Uint(U256::from(5000), 256)),
+                ("delta".to_string(), DynSolValue::Int(I256::try_from(-123).unwrap(), 256)),
+                (
+                    "recipient".to_string(),
+                    DynSolValue::Address(address!("0x1234567890abcdef1234567890abcdef12345678")),
+                ),
+            ],
+        };
 
         engine.create_log_matches(&mut context, &monitor, &decoded_log);
 
@@ -1393,6 +1410,14 @@ mod tests {
                 // Verify log details
                 assert_eq!(log_details.name, "TestEvent");
                 assert_eq!(log_details.log_index, 42);
+                assert_eq!(
+                    log_details.params,
+                    json!({
+                        "amount": "5000",
+                        "delta": "-123",
+                        "recipient": "0x1234567890AbcdEF1234567890aBcdef12345678"
+                    })
+                );
 
                 // Verify transaction details
                 let tx_details_map = tx_details.as_object().unwrap();

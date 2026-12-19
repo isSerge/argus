@@ -53,7 +53,7 @@ When displaying blockchain data in Jinja2 templates, especially large numerical 
 
 ### Handling Large Numbers (BigInts)
 
-Similar to Rhai scripts, large numerical values from the EVM (e.g., `tx.value`, `log.params.value`) are passed to templates as `BigInt` strings. While these raw string values will be displayed if no conversion is applied, it is highly recommended to use conversion filters for a more user-friendly and accurate representation, especially when performing calculations.
+Similar to Rhai scripts, large numerical values from the EVM (e.g., `tx.value`, `log.params.value`) are passed to templates as `BigInt` strings. Decoded integer parameters (`log.params.*`, `decoded_call.params.*`, including integers nested in arrays and tuples) always follow this convention, regardless of size. While these raw string values will be displayed if no conversion is applied, it is highly recommended to use conversion filters for a more user-friendly and accurate representation, especially when performing calculations.
 
 ### Conversion and Utility Filters
 

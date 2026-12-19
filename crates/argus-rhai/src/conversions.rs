@@ -7,10 +7,15 @@ use std::collections::HashSet;
 
 use alloy::{dyn_abi::DynSolValue, primitives::U256};
 use argus_abi::{DecodedCall, DecodedLog};
+use argus_core::models::transaction::{
+    KEY_TX_BLOCK_NUMBER, KEY_TX_EFFECTIVE_GAS_PRICE, KEY_TX_FROM, KEY_TX_GAS_LIMIT,
+    KEY_TX_GAS_PRICE, KEY_TX_GAS_USED, KEY_TX_HASH, KEY_TX_INPUT, KEY_TX_MAX_FEE_PER_GAS,
+    KEY_TX_MAX_PRIORITY_FEE_PER_GAS, KEY_TX_NONCE, KEY_TX_STATUS, KEY_TX_TO,
+    KEY_TX_TRANSACTION_INDEX, KEY_TX_TRANSACTION_TYPE, KEY_TX_VALUE,
+};
 use argus_core::models::{FeeFields, Transaction, TransactionReceipt};
 use rhai::{Dynamic, Map};
 use rhai_evm::{i256_to_bigint_dynamic, u256_to_bigint_dynamic};
-use serde_json::{Value, json};
 
 /// Converts a `DynSolValue` directly to a Rhai `Dynamic` value.
 ///
@@ -39,48 +44,6 @@ pub fn dyn_sol_value_to_rhai(value: &DynSolValue) -> Dynamic {
     }
 }
 
-/// Converts a `DynSolValue` directly to a `serde_json::Value`.
-///
-/// Large numbers (>i64/u64 range) are converted to strings to preserve
-/// precision.
-pub fn dyn_sol_value_to_json(value: &DynSolValue) -> Value {
-    match value {
-        DynSolValue::Address(a) => Value::String(a.to_checksum(None)),
-        DynSolValue::Bool(b) => Value::Bool(*b),
-        DynSolValue::Bytes(b) => Value::String(format!("0x{}", hex::encode(b))),
-        DynSolValue::FixedBytes(fb, _) => Value::String(format!("0x{}", hex::encode(fb))),
-
-        // Handle large signed integers
-        DynSolValue::Int(i, _) => {
-            // Try to fit in i64, otherwise use string
-            match i.to_string().parse::<i64>() {
-                Ok(val) => Value::Number(serde_json::Number::from(val)),
-                Err(_) => Value::String(i.to_string()),
-            }
-        }
-
-        DynSolValue::String(s) => Value::String(s.clone()),
-
-        // Handle large unsigned integers
-        DynSolValue::Uint(u, _) => {
-            // Try to fit in i64, otherwise use string
-            if *u <= U256::from(i64::MAX as u64) {
-                Value::Number(serde_json::Number::from(u.to::<u64>() as i64))
-            } else {
-                Value::String(u.to_string())
-            }
-        }
-
-        // Handle arrays and tuples
-        DynSolValue::Array(arr) | DynSolValue::FixedArray(arr) | DynSolValue::Tuple(arr) => {
-            let json_array: Vec<Value> = arr.iter().map(dyn_sol_value_to_json).collect();
-            Value::Array(json_array)
-        }
-
-        _ => Value::Null,
-    }
-}
-
 /// Builds a Rhai `Map` from log and call parameters using direct conversion.
 pub fn build_params_map(params: &[(String, DynSolValue)]) -> Map {
     let mut map = Map::new();
@@ -89,25 +52,6 @@ pub fn build_params_map(params: &[(String, DynSolValue)]) -> Map {
     }
     map
 }
-
-/// --- Transaction Fields ---
-const KEY_TX_TO: &str = "to";
-const KEY_TX_FROM: &str = "from";
-const KEY_TX_HASH: &str = "hash";
-const KEY_TX_VALUE: &str = "value";
-const KEY_TX_GAS_LIMIT: &str = "gas_limit";
-const KEY_TX_NONCE: &str = "nonce";
-const KEY_TX_INPUT: &str = "input";
-const KEY_TX_BLOCK_NUMBER: &str = "block_number";
-const KEY_TX_TRANSACTION_INDEX: &str = "transaction_index";
-const KEY_TX_TRANSACTION_TYPE: &str = "transaction_type";
-const KEY_TX_GAS_PRICE: &str = "gas_price";
-const KEY_TX_MAX_FEE_PER_GAS: &str = "max_fee_per_gas";
-const KEY_TX_MAX_PRIORITY_FEE_PER_GAS: &str = "max_priority_fee_per_gas";
-/// --- Receipt Fields ---
-const KEY_TX_GAS_USED: &str = "gas_used";
-const KEY_TX_STATUS: &str = "status";
-const KEY_TX_EFFECTIVE_GAS_PRICE: &str = "effective_gas_price";
 
 /// Returns a set of valid Rhai paths for transaction fields.
 /// Used for validating Rhai scripts.
@@ -289,73 +233,6 @@ pub fn get_valid_decoded_call_rhai_paths() -> HashSet<String> {
     set
 }
 
-/// Builds payload data JSON from log parameters using the same conversion logic
-/// as Rhai.
-pub fn build_log_params_payload(params: &[(String, DynSolValue)]) -> Value {
-    let mut json_map = serde_json::Map::new();
-    for (name, value) in params {
-        json_map.insert(name.clone(), dyn_sol_value_to_json(value));
-    }
-    Value::Object(json_map)
-}
-
-/// Builds payload data JSON from a transaction, ensuring consistency with Rhai
-/// script data.
-pub fn build_transaction_details_payload(
-    transaction: &Transaction,
-    receipt: Option<&TransactionReceipt>,
-) -> Value {
-    let mut map = serde_json::Map::new();
-
-    if let Some(to) = transaction.to() {
-        map.insert(KEY_TX_TO.to_string(), json!(to.to_checksum(None)));
-    }
-    map.insert(KEY_TX_FROM.to_string(), json!(transaction.from().to_checksum(None)));
-    map.insert(KEY_TX_HASH.to_string(), json!(transaction.hash().to_string()));
-
-    // Potentially large values are stringified to prevent overflow
-    map.insert(KEY_TX_VALUE.to_string(), json!(transaction.value().to_string()));
-
-    // Bounded values are kept as JSON numbers
-    map.insert(KEY_TX_GAS_LIMIT.to_string(), json!(transaction.gas()));
-    map.insert(KEY_TX_NONCE.to_string(), json!(transaction.nonce()));
-    map.insert(KEY_TX_INPUT.to_string(), json!(format!("0x{}", hex::encode(transaction.input()))));
-
-    if let Some(transaction_index) = transaction.transaction_index() {
-        map.insert(KEY_TX_TRANSACTION_INDEX.to_string(), json!(transaction_index));
-    }
-
-    match transaction.fee_fields() {
-        FeeFields::Legacy { gas_price } => {
-            if let Some(gas_price) = gas_price {
-                map.insert(KEY_TX_GAS_PRICE.to_string(), json!(gas_price.to_string()));
-            }
-        }
-        FeeFields::Eip1559 { max_fee_per_gas, max_priority_fee_per_gas } => {
-            map.insert(KEY_TX_MAX_FEE_PER_GAS.to_string(), json!(max_fee_per_gas.to_string()));
-            if let Some(max_priority_fee_per_gas) = max_priority_fee_per_gas {
-                map.insert(
-                    KEY_TX_MAX_PRIORITY_FEE_PER_GAS.to_string(),
-                    json!(max_priority_fee_per_gas.to_string()),
-                );
-            }
-        }
-        FeeFields::None => {}
-    }
-
-    if let Some(receipt) = receipt {
-        // gas_used and effective_gas_price are u128 and must be stringified
-        map.insert(KEY_TX_GAS_USED.to_string(), json!(receipt.gas_used.to_string()));
-        map.insert(KEY_TX_STATUS.to_string(), json!(receipt.inner.inner.is_success() as u64));
-        map.insert(
-            KEY_TX_EFFECTIVE_GAS_PRICE.to_string(),
-            json!(receipt.effective_gas_price.to_string()),
-        );
-    }
-
-    Value::Object(map)
-}
-
 /// Builds a Rhai `Map` for a decoded call with name and parameters.
 pub fn build_decoded_call_map(call: &DecodedCall) -> Map {
     let mut call_map = Map::new();
@@ -375,7 +252,6 @@ mod tests {
     };
     use argus_core::test_utils::{LogBuilder, ReceiptBuilder, TransactionBuilder};
     use num_bigint::BigInt;
-    use serde_json::json;
 
     use super::*;
 
@@ -450,37 +326,6 @@ mod tests {
         let function = Function::new(bytes);
         let result = dyn_sol_value_to_rhai(&DynSolValue::Function(function));
         assert!(result.is_unit());
-    }
-
-    // --- Tests for dyn_sol_value_to_json ---
-
-    #[test]
-    fn test_dyn_sol_value_to_json_numeric_types() {
-        // Small Uint becomes JSON Number
-        let result = dyn_sol_value_to_json(&DynSolValue::Uint(U256::from(123), 256));
-        assert_eq!(result, json!(123));
-
-        // Large Uint becomes JSON String
-        let large_uint = U256::from(i64::MAX as u64) + U256::from(1);
-        let result = dyn_sol_value_to_json(&DynSolValue::Uint(large_uint, 256));
-        assert_eq!(result, json!(large_uint.to_string()));
-
-        // Negative Int becomes JSON Number
-        let result = dyn_sol_value_to_json(&DynSolValue::Int(I256::try_from(-123).unwrap(), 256));
-        assert_eq!(result, json!(-123));
-
-        // Large Int becomes JSON String
-        let large_int = I256::try_from(i64::MIN as i128 - 1).unwrap();
-        let result = dyn_sol_value_to_json(&DynSolValue::Int(large_int, 256));
-        assert_eq!(result, json!(large_int.to_string()));
-    }
-
-    #[test]
-    fn test_dyn_sol_value_to_json_unhandled_variant() {
-        let bytes = [0x01; 24];
-        let function = Function::new(bytes);
-        let result = dyn_sol_value_to_json(&DynSolValue::Function(function));
-        assert_eq!(result, json!(null));
     }
 
     #[test]
@@ -723,68 +568,6 @@ mod tests {
             map.get("effective_gas_price").unwrap().clone().cast::<BigInt>(),
             BigInt::from(145u64)
         );
-    }
-
-    // --- Tests for build_transaction_details_payload ---
-
-    #[test]
-    fn test_build_transaction_details_payload_comprehensive() {
-        let tx = TransactionBuilder::new()
-            .value(U256::MAX) // Large value
-            .gas_limit(21000)
-            .tx_type(TxType::Eip1559)
-            .max_fee_per_gas(U256::from(u128::MAX)) // Large value
-            .build();
-        let receipt = ReceiptBuilder::new()
-            .gas_used(18500)
-            .status(false)
-            .effective_gas_price(u128::MAX) // Large value
-            .build();
-        let data = build_transaction_details_payload(&tx, Some(&receipt));
-
-        // Assert strings for large number types
-        assert_eq!(data["value"], json!(U256::MAX.to_string()));
-        assert_eq!(data["max_fee_per_gas"], json!(u128::MAX.to_string()));
-        assert_eq!(data["gas_used"], json!("18500")); // Now a string
-        assert_eq!(data["effective_gas_price"], json!(u128::MAX.to_string()));
-
-        // Assert numbers for bounded types
-        assert_eq!(data["gas_limit"], json!(21000));
-        assert_eq!(data["status"], json!(0));
-    }
-
-    #[test]
-    fn test_build_transaction_details_payload_legacy_and_creation() {
-        // Use a large value that is valid for gas_price (fits in u128)
-        let large_gas_price = U256::from(u128::MAX);
-
-        let tx = TransactionBuilder::new()
-            .to(None) // Contract creation
-            .gas_price(large_gas_price)
-            .tx_type(TxType::Legacy)
-            .build();
-
-        let data = build_transaction_details_payload(&tx, None);
-
-        assert!(data.get("to").is_none());
-        assert!(data.get("max_fee_per_gas").is_none());
-        assert!(data.get("gas_used").is_none());
-        // The final JSON should now correctly be a string.
-        assert_eq!(data["gas_price"], json!(large_gas_price.to_string()));
-    }
-
-    #[test]
-    fn test_build_log_params_payload() {
-        let address = address!("0x1234567890abcdef1234567890abcdef12345678");
-        let params = vec![
-            ("amount".to_string(), DynSolValue::Uint(U256::from(5000), 256)),
-            ("recipient".to_string(), DynSolValue::Address(address)),
-        ];
-
-        let data = build_log_params_payload(&params);
-
-        assert_eq!(data["amount"], 5000);
-        assert_eq!(data["recipient"], json!(address.to_checksum(None)));
     }
 
     #[test]

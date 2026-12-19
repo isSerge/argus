@@ -6,6 +6,9 @@ use alloy::{
     primitives::{Address, B256, Bytes, U256},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::models::TransactionReceipt;
 
 /// A newtype wrapper around `alloy::network::AnyRpcTransaction` to create a
 /// stable API boundary for the rest of the application. The `Any` variant
@@ -115,7 +118,75 @@ impl Transaction {
             _ => FeeFields::None,
         }
     }
+
+    /// Projects the transaction (and optional receipt) into the `tx` object of action payloads.
+    ///
+    /// Potentially unbounded integers are decimal strings; bounded ones (`gas_limit`, `nonce`,
+    /// `transaction_index`, `status`) stay JSON numbers. Optional fields are omitted when absent.
+    pub fn details_json(&self, receipt: Option<&TransactionReceipt>) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+
+        if let Some(to) = self.to() {
+            map.insert(KEY_TX_TO.to_string(), json!(to.to_checksum(None)));
+        }
+        map.insert(KEY_TX_FROM.to_string(), json!(self.from().to_checksum(None)));
+        map.insert(KEY_TX_HASH.to_string(), json!(self.hash().to_string()));
+        map.insert(KEY_TX_VALUE.to_string(), json!(self.value().to_string()));
+        map.insert(KEY_TX_GAS_LIMIT.to_string(), json!(self.gas()));
+        map.insert(KEY_TX_NONCE.to_string(), json!(self.nonce()));
+        map.insert(KEY_TX_INPUT.to_string(), json!(format!("0x{}", hex::encode(self.input()))));
+
+        if let Some(transaction_index) = self.transaction_index() {
+            map.insert(KEY_TX_TRANSACTION_INDEX.to_string(), json!(transaction_index));
+        }
+
+        match self.fee_fields() {
+            FeeFields::Legacy { gas_price } => {
+                if let Some(gas_price) = gas_price {
+                    map.insert(KEY_TX_GAS_PRICE.to_string(), json!(gas_price.to_string()));
+                }
+            }
+            FeeFields::Eip1559 { max_fee_per_gas, max_priority_fee_per_gas } => {
+                map.insert(KEY_TX_MAX_FEE_PER_GAS.to_string(), json!(max_fee_per_gas.to_string()));
+                if let Some(max_priority_fee_per_gas) = max_priority_fee_per_gas {
+                    map.insert(
+                        KEY_TX_MAX_PRIORITY_FEE_PER_GAS.to_string(),
+                        json!(max_priority_fee_per_gas.to_string()),
+                    );
+                }
+            }
+            FeeFields::None => {}
+        }
+
+        if let Some(receipt) = receipt {
+            map.insert(KEY_TX_GAS_USED.to_string(), json!(receipt.gas_used.to_string()));
+            map.insert(KEY_TX_STATUS.to_string(), json!(receipt.inner.inner.is_success() as u64));
+            map.insert(
+                KEY_TX_EFFECTIVE_GAS_PRICE.to_string(),
+                json!(receipt.effective_gas_price.to_string()),
+            );
+        }
+
+        serde_json::Value::Object(map)
+    }
 }
+
+pub const KEY_TX_TO: &str = "to";
+pub const KEY_TX_FROM: &str = "from";
+pub const KEY_TX_HASH: &str = "hash";
+pub const KEY_TX_VALUE: &str = "value";
+pub const KEY_TX_GAS_LIMIT: &str = "gas_limit";
+pub const KEY_TX_NONCE: &str = "nonce";
+pub const KEY_TX_INPUT: &str = "input";
+pub const KEY_TX_BLOCK_NUMBER: &str = "block_number";
+pub const KEY_TX_TRANSACTION_INDEX: &str = "transaction_index";
+pub const KEY_TX_TRANSACTION_TYPE: &str = "transaction_type";
+pub const KEY_TX_GAS_PRICE: &str = "gas_price";
+pub const KEY_TX_MAX_FEE_PER_GAS: &str = "max_fee_per_gas";
+pub const KEY_TX_MAX_PRIORITY_FEE_PER_GAS: &str = "max_priority_fee_per_gas";
+pub const KEY_TX_GAS_USED: &str = "gas_used";
+pub const KEY_TX_STATUS: &str = "status";
+pub const KEY_TX_EFFECTIVE_GAS_PRICE: &str = "effective_gas_price";
 
 const TX_TYPE_LEGACY: u8 = TxType::Legacy as u8;
 const TX_TYPE_EIP1559: u8 = TxType::Eip1559 as u8;
@@ -154,9 +225,11 @@ mod tests {
 
     use super::*;
     use crate::models::transaction_builder::TransactionBuilder;
+    use crate::test_utils::ReceiptBuilder;
     use crate::test_utils::fixtures::{
         OP_DEPOSIT_RECEIPT_JSON, OP_DEPOSIT_TX_JSON, ORBIT_SYSTEM_TX_JSON,
     };
+    use serde_json::json;
 
     #[test]
     fn fee_fields_by_transaction_type() {
@@ -185,6 +258,47 @@ mod tests {
         assert_eq!(tx.from(), address!("0xdeaddeaddeaddeaddeaddeaddeaddeaddead0001"));
         assert_eq!(tx.value(), U256::ZERO);
         assert_eq!(tx.fee_fields(), FeeFields::None);
+    }
+
+    #[test]
+    fn details_json() {
+        let tx = TransactionBuilder::new()
+            .value(U256::MAX)
+            .gas_limit(21000)
+            .tx_type(TxType::Eip1559)
+            .max_fee_per_gas(U256::from(u128::MAX))
+            .build();
+        let receipt = ReceiptBuilder::new()
+            .gas_used(18500)
+            .status(false)
+            .effective_gas_price(u128::MAX)
+            .build();
+        let data = tx.details_json(Some(&receipt));
+
+        assert_eq!(data["value"], json!(U256::MAX.to_string()));
+        assert_eq!(data["max_fee_per_gas"], json!(u128::MAX.to_string()));
+        assert_eq!(data["gas_used"], json!("18500"));
+        assert_eq!(data["effective_gas_price"], json!(u128::MAX.to_string()));
+        assert_eq!(data["gas_limit"], json!(21000));
+        assert_eq!(data["status"], json!(0));
+    }
+
+    #[test]
+    fn details_json_legacy_and_creation() {
+        let large_gas_price = U256::from(u128::MAX);
+
+        let tx = TransactionBuilder::new()
+            .to(None)
+            .gas_price(large_gas_price)
+            .tx_type(TxType::Legacy)
+            .build();
+
+        let data = tx.details_json(None);
+
+        assert!(data.get("to").is_none());
+        assert!(data.get("max_fee_per_gas").is_none());
+        assert!(data.get("gas_used").is_none());
+        assert_eq!(data["gas_price"], json!(large_gas_price.to_string()));
     }
 
     #[test]

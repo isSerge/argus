@@ -1170,7 +1170,7 @@ mod tests {
         assert!(matches!(
             delivered.as_slice(),
             [(name, ActionPayload::Aggregated { matches, .. })]
-                if name == &AGGREGATION_ACTION
+                if name == AGGREGATION_ACTION
                     && tx_hashes(matches) == [TxHash::default(), TxHash::with_last_byte(7)]
         ));
     }

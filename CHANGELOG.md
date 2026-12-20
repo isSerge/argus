@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `[profile.release]` now enables LTO, symbol stripping, and `codegen-units = 1`, producing smaller, faster release binaries.
 - Rust toolchain pinned to `1.99.0` via `rust-toolchain.toml` (with `rustfmt` and `clippy` components), aligned across CI and the Dockerfile.
+- Monitor write endpoints return 2xx for a persisted change instead of 500 when the supervisor has stopped; action writes log the lost reload.
 
 ### Fixed
 

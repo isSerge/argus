@@ -48,12 +48,22 @@ pub struct ApiState {
     ready_ok: Arc<AtomicBool>,
 }
 
-/// Signals the supervisor to reload monitors. A dead receiver means the supervisor loop is
-/// gone (shutdown or crash): the write is already persisted, so this only logs — the change
-/// applies after restart.
-fn notify_config_change(config_tx: &watch::Sender<()>) {
+impl ApiState {
+    /// Signals the supervisor to reload monitors after a persisted write.
+    ///
+    /// A dead receiver means the supervisor loop has exited (shutdown): the write is already
+    /// persisted, so this only warns — the change applies after restart. Action writes signal
+    /// too, but the reload never reads actions: they are a startup snapshot, applied on restart.
+    fn notify_config_change(&self, op: &str) {
+        signal_config_change(&self.config_tx, op);
+    }
+}
+
+/// Free-fn form of [`ApiState::notify_config_change`], drivable without an `ApiState`.
+fn signal_config_change(config_tx: &watch::Sender<()>, op: &str) {
     if config_tx.send(()).is_err() {
-        tracing::error!(
+        tracing::warn!(
+            op,
             "Configuration change persisted, but the supervisor is not running; it will apply after restart"
         );
     }
@@ -158,23 +168,23 @@ mod tests {
     use tracing::Level;
 
     #[test]
-    fn notify_config_change_signals_a_live_receiver() {
+    fn signal_config_change_reaches_a_live_receiver() {
         let (tx, rx) = watch::channel(());
 
-        notify_config_change(&tx);
+        signal_config_change(&tx, "create_monitor");
 
         assert!(rx.has_changed().unwrap());
     }
 
     #[test]
-    fn notify_config_change_logs_once_when_the_supervisor_is_gone() {
+    fn signal_config_change_warns_once_when_the_supervisor_is_gone() {
         let (tx, rx) = watch::channel(());
         drop(rx);
 
-        let events = capture(|| notify_config_change(&tx));
+        let events = capture(|| signal_config_change(&tx, "create_monitor"));
 
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].0, Level::ERROR);
+        assert_eq!(events[0].0, Level::WARN);
         assert!(events[0].1.contains("supervisor is not running"));
     }
 }

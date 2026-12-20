@@ -154,63 +154,8 @@ pub async fn ready(State(state): State<ApiState>) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fmt,
-        sync::{Arc, Mutex},
-    };
-    use tracing::{
-        Event, Id, Level, Metadata, Subscriber,
-        field::{Field, Visit},
-        span::{Attributes, Record},
-        subscriber::{set_default, with_default},
-    };
-
-    /// `(level, message)` pairs of every event dispatched while installed;
-    /// hand-rolled to avoid a `tracing-subscriber` dev-dependency.
-    #[derive(Clone, Default)]
-    struct Recording(Arc<Mutex<Vec<(Level, String)>>>);
-
-    struct RecordingSubscriber(Recording);
-
-    impl Subscriber for RecordingSubscriber {
-        fn enabled(&self, _: &Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-
-        fn event(&self, event: &Event<'_>) {
-            let mut visitor = MessageVisitor(String::new());
-            event.record(&mut visitor);
-            let Recording(events) = &self.0;
-            events.lock().unwrap().push((*event.metadata().level(), visitor.0));
-        }
-
-        fn enter(&self, _: &Id) {}
-        fn exit(&self, _: &Id) {}
-    }
-
-    struct MessageVisitor(String);
-
-    impl Visit for MessageVisitor {
-        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-            if field.name() == "message" {
-                self.0 = format!("{value:?}");
-            }
-        }
-    }
-
-    fn capture(flip: impl FnOnce()) -> Vec<(Level, String)> {
-        let recording = Recording::default();
-        with_default(RecordingSubscriber(recording.clone()), flip);
-        recording.0.lock().unwrap().clone()
-    }
+    use crate::http_server::test_support::{Recording, RecordingSubscriber, capture};
+    use tracing::{Level, subscriber::set_default};
 
     fn drive(
         probe: &'static str,

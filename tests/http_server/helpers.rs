@@ -47,7 +47,7 @@ pub struct TestServer {
     pub app_metrics: AppMetrics,
     /// The config the server runs with, for reading thresholds in tests.
     pub config: Arc<AppConfig>,
-    _config_rx: watch::Receiver<()>,
+    _config_rx: Option<watch::Receiver<()>>,
 }
 
 impl TestServer {
@@ -98,7 +98,7 @@ impl TestServer {
             client: Client::new(),
             app_metrics: metrics,
             config,
-            _config_rx: config_rx,
+            _config_rx: Some(config_rx),
         }
     }
 
@@ -262,6 +262,11 @@ impl TestServer {
     pub async fn patch(&self, path: &str) -> reqwest::RequestBuilder {
         let url = format!("http://{}{}", self.address, path);
         self.client.patch(&url)
+    }
+
+    /// Simulates supervisor shutdown so config-change writes are observable as a missing listener.
+    pub fn drop_supervisor_receiver(&mut self) {
+        self._config_rx = None;
     }
 
     pub fn cleanup(self) {

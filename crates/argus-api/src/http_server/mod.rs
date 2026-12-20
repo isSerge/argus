@@ -7,6 +7,8 @@ mod error;
 mod health;
 mod monitors;
 mod status;
+#[cfg(test)]
+mod test_support;
 
 use std::{net::SocketAddr, sync::Arc, sync::atomic::AtomicBool};
 
@@ -152,17 +154,27 @@ pub async fn run_server_from_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_server::test_support::capture;
+    use tracing::Level;
 
     #[test]
-    fn notify_config_change_signals_live_receiver_and_tolerates_a_dead_one() {
-        let (tx, mut rx) = watch::channel(());
-        rx.borrow_and_update();
-        assert!(!rx.has_changed().unwrap());
+    fn notify_config_change_signals_a_live_receiver() {
+        let (tx, rx) = watch::channel(());
 
         notify_config_change(&tx);
+
         assert!(rx.has_changed().unwrap());
+    }
 
+    #[test]
+    fn notify_config_change_logs_once_when_the_supervisor_is_gone() {
+        let (tx, rx) = watch::channel(());
         drop(rx);
-        notify_config_change(&tx);
+
+        let events = capture(|| notify_config_change(&tx));
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, Level::ERROR);
+        assert!(events[0].1.contains("supervisor is not running"));
     }
 }

@@ -195,6 +195,41 @@ async fn create_monitor_endpoint_validates_input() {
 }
 
 #[tokio::test]
+async fn monitor_write_succeeds_when_supervisor_is_gone() {
+    let repo = create_test_repo().await;
+    let mut server = TestServer::new(repo.clone()).await;
+    server.drop_supervisor_receiver();
+
+    let monitor_json = serde_json::json!({
+        "name": "New Monitor",
+        "network": "testnet",
+        "address": serde_json::Value::Null,
+        "abi_name": serde_json::Value::Null,
+        "filter_script": "true",
+        "actions": []
+    });
+
+    let resp = server
+        .post("/monitors")
+        .await
+        .bearer_auth("test-key")
+        .json(&monitor_json)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resp.status(),
+        201,
+        "a persisted write must not fail because the supervisor is gone"
+    );
+    let monitors = repo.get_monitors(&server.config.network_id).await.unwrap();
+    assert!(monitors.iter().any(|m| m.name == "New Monitor"));
+
+    server.cleanup();
+}
+
+#[tokio::test]
 async fn update_monitor_endpoint_requires_auth() {
     let (server, _repo) = TestServer::new_with_test_monitors().await;
 

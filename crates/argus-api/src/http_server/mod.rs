@@ -46,6 +46,17 @@ pub struct ApiState {
     ready_ok: Arc<AtomicBool>,
 }
 
+/// Signals the supervisor to reload monitors. A dead receiver means the supervisor loop is
+/// gone (shutdown or crash): the write is already persisted, so this only logs — the change
+/// applies after restart.
+fn notify_config_change(config_tx: &watch::Sender<()>) {
+    if config_tx.send(()).is_err() {
+        tracing::error!(
+            "Configuration change persisted, but the supervisor is not running; it will apply after restart"
+        );
+    }
+}
+
 /// Runs the HTTP server based on the provided application configuration.
 pub async fn run_server_from_config(
     config: Arc<AppConfig>,
@@ -136,4 +147,22 @@ pub async fn run_server_from_config(
     tracing::info!("HTTP server listening on {}", addr);
 
     axum::serve(listener, app.into_make_service()).await.expect("Server failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notify_config_change_signals_live_receiver_and_tolerates_a_dead_one() {
+        let (tx, mut rx) = watch::channel(());
+        rx.borrow_and_update();
+        assert!(!rx.has_changed().unwrap());
+
+        notify_config_change(&tx);
+        assert!(rx.has_changed().unwrap());
+
+        drop(rx);
+        notify_config_change(&tx);
+    }
 }

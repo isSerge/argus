@@ -270,7 +270,7 @@ impl TestServer {
     }
 
     /// Reports whether a config-change signal arrived since the last call, resetting the flag;
-    /// `false` once the receiver is dropped.
+    /// `false` once the receiver is dropped or the sender is gone.
     pub fn config_has_pending_signal(&mut self) -> bool {
         self._config_rx
             .as_mut()

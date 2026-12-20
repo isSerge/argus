@@ -106,7 +106,7 @@ async fn every_monitor_and_action_write_signals_a_config_reload() {
     assert_signals(&mut server, "DELETE /actions/{action_id}", resp).await;
 
     // ABI endpoints are deliberately absent: the registry is loaded once at startup and the
-    // reload only re-reads monitors, so signalling there would be inert (audit #30).
+    // reload only re-reads monitors, so signalling there would be inert.
 
     server.cleanup();
 }

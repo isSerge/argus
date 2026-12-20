@@ -16,5 +16,8 @@ mod abis;
 #[path = "http_server/status.rs"]
 mod status;
 
+#[path = "http_server/config_signal.rs"]
+mod config_signal;
+
 #[path = "http_server/health.rs"]
 mod health;

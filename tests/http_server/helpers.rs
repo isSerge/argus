@@ -269,6 +269,19 @@ impl TestServer {
         self._config_rx = None;
     }
 
+    /// Reports whether a config-change signal arrived since the last call, resetting the flag;
+    /// `false` once the receiver is dropped.
+    pub fn config_has_pending_signal(&mut self) -> bool {
+        self._config_rx
+            .as_mut()
+            .map(|rx| {
+                let pending = rx.has_changed().unwrap_or(false);
+                rx.borrow_and_update();
+                pending
+            })
+            .unwrap_or(false)
+    }
+
     pub fn cleanup(self) {
         self.server_handle.abort();
     }

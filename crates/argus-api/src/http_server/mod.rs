@@ -7,6 +7,8 @@ mod error;
 mod health;
 mod monitors;
 mod status;
+#[cfg(test)]
+mod test_support;
 
 use std::{net::SocketAddr, sync::Arc, sync::atomic::AtomicBool};
 
@@ -44,6 +46,27 @@ pub struct ApiState {
     /// first observation on the expected boot side stays silent.
     health_ok: Arc<AtomicBool>,
     ready_ok: Arc<AtomicBool>,
+}
+
+impl ApiState {
+    /// Signals the supervisor to reload monitors after a persisted write.
+    ///
+    /// A dead receiver means the supervisor loop has exited (shutdown): the write is already
+    /// persisted, so this only warns — the change applies after restart. Action writes signal
+    /// too, but the reload never reads actions: they are a startup snapshot, applied on restart.
+    fn notify_config_change(&self, op: &str) {
+        signal_config_change(&self.config_tx, op);
+    }
+}
+
+/// Free-fn form of [`ApiState::notify_config_change`], drivable without an `ApiState`.
+fn signal_config_change(config_tx: &watch::Sender<()>, op: &str) {
+    if config_tx.send(()).is_err() {
+        tracing::warn!(
+            op,
+            "Configuration change persisted, but the supervisor is not running; it will apply after restart"
+        );
+    }
 }
 
 /// Runs the HTTP server based on the provided application configuration.
@@ -136,4 +159,32 @@ pub async fn run_server_from_config(
     tracing::info!("HTTP server listening on {}", addr);
 
     axum::serve(listener, app.into_make_service()).await.expect("Server failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_server::test_support::capture;
+    use tracing::Level;
+
+    #[test]
+    fn signal_config_change_reaches_a_live_receiver() {
+        let (tx, rx) = watch::channel(());
+
+        signal_config_change(&tx, "create_monitor");
+
+        assert!(rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn signal_config_change_warns_once_when_the_supervisor_is_gone() {
+        let (tx, rx) = watch::channel(());
+        drop(rx);
+
+        let events = capture(|| signal_config_change(&tx, "create_monitor"));
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, Level::WARN);
+        assert!(events[0].1.contains("supervisor is not running"));
+    }
 }

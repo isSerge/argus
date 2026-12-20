@@ -51,13 +51,7 @@ pub async fn update_monitor(
     // save updated monitor to the database
     state.repo.update_monitor(&state.config.network_id, &monitor_id, payload).await?;
 
-    // Notify configuration changes
-    if state.config_tx.send(()).is_err() {
-        tracing::error!("Failed to notify configuration change");
-        return Err(ApiError::InternalServerError(
-            "Failed to notify configuration change".to_string(),
-        ));
-    }
+    state.notify_config_change("update_monitor");
 
     Ok((StatusCode::OK, Json(json!({ "status": "Monitors update triggered" }))))
 }
@@ -74,13 +68,7 @@ pub async fn create_monitor(
     // save new monitor to the database
     state.repo.add_monitors(&state.config.network_id, vec![payload]).await?;
 
-    // Notify configuration changes
-    if state.config_tx.send(()).is_err() {
-        tracing::error!("Failed to notify configuration change");
-        return Err(ApiError::InternalServerError(
-            "Failed to notify configuration change".to_string(),
-        ));
-    }
+    state.notify_config_change("create_monitor");
 
     Ok((StatusCode::CREATED, Json(json!({ "status": "Monitor creation triggered" }))))
 }
@@ -93,13 +81,7 @@ pub async fn delete_monitor(
     // delete monitor from the database
     state.repo.delete_monitor(&state.config.network_id, &monitor_id).await?;
 
-    // Notify configuration changes
-    if state.config_tx.send(()).is_err() {
-        tracing::error!("Failed to notify configuration change");
-        return Err(ApiError::InternalServerError(
-            "Failed to notify configuration change".to_string(),
-        ));
-    }
+    state.notify_config_change("delete_monitor");
 
     Ok((StatusCode::NO_CONTENT, Json(json!({ "status": "Monitor deletion triggered" }))))
 }
@@ -113,13 +95,7 @@ pub async fn update_monitor_status(
     // update monitor status in the database
     state.repo.update_monitor_status(&state.config.network_id, &monitor_id, payload.status).await?;
 
-    // Notify configuration changes
-    if state.config_tx.send(()).is_err() {
-        tracing::error!("Failed to notify configuration change");
-        return Err(ApiError::InternalServerError(
-            "Failed to notify configuration change".to_string(),
-        ));
-    }
+    state.notify_config_change("update_monitor_status");
 
     Ok((StatusCode::OK, Json(json!({ "status": "Monitor status update triggered" }))))
 }

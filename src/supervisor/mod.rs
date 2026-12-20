@@ -376,6 +376,9 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             }
         }
 
+        // In-flight API writes during cleanup must see a dead receiver, so the lost reload is logged.
+        drop(config_rx);
+
         // --- Graceful Shutdown ---
 
         // Ensure all spawned tasks are properly awaited before cleanup.

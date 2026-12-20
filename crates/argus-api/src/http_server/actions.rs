@@ -41,8 +41,7 @@ pub async fn create_action(
 
     let new_action = state.repo.create_action(&state.config.network_id, action).await?;
 
-    // Notify that the configuration has changed
-    state.config_tx.send(()).ok();
+    state.notify_config_change("create_action");
 
     Ok((StatusCode::CREATED, Json(json!({ "action": new_action }))))
 }
@@ -61,8 +60,7 @@ pub async fn update_action(
 
     let updated_action = state.repo.update_action(&state.config.network_id, action).await?;
 
-    // Notify that the configuration has changed
-    state.config_tx.send(()).ok();
+    state.notify_config_change("update_action");
 
     Ok((StatusCode::OK, Json(json!({ "action": updated_action }))))
 }
@@ -83,8 +81,7 @@ pub async fn delete_action(
 
     state.repo.delete_action(&state.config.network_id, &action_id).await?;
 
-    // Notify that the configuration has changed
-    state.config_tx.send(()).ok();
+    state.notify_config_change("delete_action");
 
     Ok(StatusCode::NO_CONTENT)
 }

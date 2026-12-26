@@ -1,7 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
 use argus_core::persistence::traits::MockAppRepository;
-use tokio::{net::TcpStream, sync::Notify};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::Notify,
+};
 
 use crate::helpers::*;
 
@@ -29,7 +33,9 @@ async fn in_flight_request_completes_after_shutdown_signal() {
     entered.notified().await;
 
     shutdown.cancel();
-    tokio::task::yield_now().await;
+
+    // Wait until the listener is closed before releasing the metrics lock.
+    wait_until_refusing(address).await;
     assert!(!server_handle.is_finished(), "server must not exit while a request is in flight");
     drop(metrics);
 
@@ -50,12 +56,23 @@ async fn in_flight_request_completes_after_shutdown_signal() {
 #[tokio::test]
 async fn idle_keep_alive_connection_does_not_block_shutdown() {
     let server = TestServer::new(create_test_repo().await).await;
-    server.get("/health").await.bytes().await.expect("body");
+    let mut socket = connect(server.address).await;
+    socket.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").await.expect("send");
+
+    let response = read_response(&mut socket).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
     server.shutdown.cancel();
 
+    let mut leftover = Vec::new();
+    tokio::time::timeout(EXIT_TIMEOUT, socket.read_to_end(&mut leftover))
+        .await
+        .expect("server must close the idle connection")
+        .expect("read to end");
+    assert!(leftover.is_empty(), "no further bytes expected: {leftover:?}");
+
     tokio::time::timeout(EXIT_TIMEOUT, server.server_handle)
         .await
-        .expect("server must exit with an idle pooled connection")
+        .expect("server must exit with an idle keep-alive connection")
         .expect("server task panicked");
 }

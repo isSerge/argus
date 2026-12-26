@@ -422,9 +422,9 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
         Ok(())
     }
 
-    /// Runs a background task to enqueue expired aggregation windows to the
-    /// Outbox. This should be spawned as a long-running task by the
-    /// Supervisor.
+    /// Runs a background task that enqueues expired aggregation windows to the Outbox; the
+    /// Supervisor spawns it. Stops at the next loop iteration once `cancellation_token` is
+    /// cancelled — a cycle already running completes first.
     pub async fn run_aggregation_dispatcher(
         &self,
         check_interval: Duration,
@@ -434,8 +434,14 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
 
         loop {
             tokio::select! {
+                biased;
+
+                _ = cancellation_token.cancelled() => {
+                    tracing::info!("Aggregation dispatcher cancellation signal received, shutting down...");
+                    break;
+                }
+
                 _ = interval.tick() => {}
-                _ = cancellation_token.cancelled() => break,
             }
             tracing::debug!("Running aggregation dispatcher check...");
 
@@ -444,6 +450,7 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
                 tracing::error!("Error in aggregation dispatcher cycle: {}", e);
             }
         }
+        tracing::info!("Aggregation dispatcher has shut down.");
     }
 
     /// Gets the count of generated alerts by action name.
@@ -609,12 +616,15 @@ mod tests {
         )
     }
 
-    /// Outbox whose first enqueue parks until `release` is notified and then fails, so a task can be
-    /// aborted or interleaved at that await; later calls succeed and are recorded.
+    /// Outbox whose first enqueue parks until `release` is notified — then fails, or delivers
+    /// when `deliver_parked` is set — so a task can be aborted or interleaved at that await;
+    /// later calls succeed and are recorded.
     #[derive(Default)]
     struct ParkedOutbox {
         entered: Notify,
         release: Notify,
+        /// Lets the parked enqueue succeed, for scenarios where the cycle must run to completion.
+        deliver_parked: bool,
         calls: AtomicUsize,
         delivered: Mutex<Vec<(String, ActionPayload)>>,
     }
@@ -628,7 +638,9 @@ mod tests {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.entered.notify_one();
                 self.release.notified().await;
-                return Err(db_locked());
+                if !self.deliver_parked {
+                    return Err(db_locked());
+                }
             }
             self.delivered.lock().await.extend(items);
             Ok(())
@@ -1181,6 +1193,40 @@ mod tests {
             [(name, ActionPayload::Aggregated { matches, .. })]
                 if name == AGGREGATION_ACTION
                     && tx_hashes(matches) == [TxHash::default(), TxHash::with_last_byte(7)]
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_cancel_during_parked_enqueue_lets_the_cycle_complete() {
+        let mut kv_mock = kv_with_window(
+            Utc::now() - chrono::Duration::seconds(5),
+            vec![create_monitor_match(AGGREGATION_ACTION.to_string())],
+        );
+        kv_mock.expect_set_json_state::<AggregationState>().returning(|_, _| Ok(()));
+        let outbox = Arc::new(ParkedOutbox { deliver_parked: true, ..Default::default() });
+        let alert_manager = aggregation_manager(1, kv_mock, outbox.clone()).await;
+        let cancellation_token = CancellationToken::new();
+        let dispatcher = {
+            let manager = Arc::clone(&alert_manager);
+            let token = cancellation_token.clone();
+            tokio::spawn(async move {
+                manager.run_aggregation_dispatcher(Duration::from_secs(3600), token).await
+            })
+        };
+
+        // The first cycle is parked inside its enqueue; cancelling must not cut it.
+        outbox.entered.notified().await;
+        cancellation_token.cancel();
+        outbox.release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(1), dispatcher)
+            .await
+            .expect("dispatcher must exit after the cycle")
+            .expect("dispatcher task panicked");
+        let delivered = outbox.delivered.lock().await;
+        assert!(matches!(
+            delivered.as_slice(),
+            [(name, ActionPayload::Aggregated { .. })] if name == AGGREGATION_ACTION
         ));
     }
 

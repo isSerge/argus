@@ -5,7 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use argus::{
@@ -173,4 +173,37 @@ async fn sigterm_answers_in_flight_writes_before_returning() {
     // SAFETY: `raise` delivers the signal to this thread's process, like `kill -TERM` would.
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
     assert_drained(parked).await;
+}
+
+/// A write that outlives the drain deadline is not waited for: `run` aborts the server at the
+/// drain deadline, runs cleanup on the reserve, and returns; the parked handler then finishes on
+/// the runtime and its write lands after cleanup.
+#[tokio::test]
+async fn run_forces_drain_when_a_write_outlives_the_drain_deadline() {
+    let _serial = SERIAL.lock().await;
+    let ParkedWrite { repo, address, mut stream, fail, mut run } =
+        parked_write(Duration::from_secs(2)).await;
+
+    let triggered = Instant::now();
+    fail.store(true, Ordering::SeqCst);
+    wait_until_refusing(address).await;
+    tokio::time::timeout(DEADLINE, &mut run)
+        .await
+        .expect("run must return by the deadline")
+        .expect("run task panicked")
+        .expect("run must succeed");
+    let waited = triggered.elapsed();
+    assert!(waited >= Duration::from_millis(1500), "drain must wait for its deadline: {waited:?}");
+    assert!(waited < Duration::from_secs(3), "run must not wait for the straggler: {waited:?}");
+
+    stream.write_all(MONITOR_BODY.as_bytes()).await.expect("send body");
+    let final_head = tokio::time::timeout(DEADLINE, read_head(&mut stream))
+        .await
+        .expect("response within the deadline");
+    assert!(final_head.starts_with("HTTP/1.1 201 Created"), "{final_head}");
+    let monitors = repo.get_monitors(&NetworkId::default()).await.expect("monitors");
+    assert_eq!(
+        monitors.iter().map(|monitor| monitor.name.as_str()).collect::<Vec<_>>(),
+        ["Shutdown Monitor"]
+    );
 }

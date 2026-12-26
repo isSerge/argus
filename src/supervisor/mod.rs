@@ -126,10 +126,16 @@ fn spawn(
     roles.insert(id, role);
 }
 
-fn log_join_failure(joined: Result<(), tokio::task::JoinError>) {
-    if let Err(e) = joined {
-        tracing::error!("A supervised task failed during shutdown: {e}");
-    }
+/// A panicked task's role and panic message.
+fn panic(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, String) {
+    let role = roles[&e.id()];
+    let payload = e.try_into_panic().expect("not a cancellation");
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".to_string());
+    (role, message)
 }
 
 /// Share of `shutdown_timeout` the drain may spend; cleanup gets the rest, so a straggler
@@ -144,13 +150,11 @@ struct Shutdown {
     deadline: tokio::time::Instant,
 }
 
-/// How the supervised tasks stopped.
-enum Drain {
-    Graceful,
-    /// The tasks aborted at the drain deadline.
-    Forced {
-        stragglers: Vec<&'static str>,
-    },
+/// Outcome of the drain: `stragglers` is empty when every task finished before the deadline.
+struct Drain {
+    stragglers: Vec<&'static str>,
+    /// Panicked-task count.
+    failures: usize,
 }
 
 impl Shutdown {
@@ -174,28 +178,34 @@ impl Shutdown {
     /// Joins `tasks` until `drain_by`, then aborts and joins the rest. Finished tasks are not
     /// stragglers; panics are logged, never propagated.
     async fn drain(&self, tasks: &mut JoinSet<()>, roles: &Roles) -> Drain {
+        let mut failures = 0;
+        let mut log_panic = |e: tokio::task::JoinError| {
+            let (role, message) = panic(roles, e);
+            failures += 1;
+            tracing::error!(role, message, "A supervised task panicked.");
+        };
         let drained = tokio::time::timeout_at(self.drain_by, async {
-            while let Some(res) = tasks.join_next_with_id().await {
-                log_join_failure(res.map(|_| ()));
+            while let Some(joined) = tasks.join_next_with_id().await {
+                if let Err(e) = joined {
+                    log_panic(e);
+                }
             }
         })
         .await
         .is_ok();
         if drained {
-            return Drain::Graceful;
+            return Drain { stragglers: Vec::new(), failures };
         }
         tasks.abort_all();
         let mut stragglers = Vec::new();
-        while let Some(res) = tasks.join_next_with_id().await {
-            match res {
-                Ok((_, ())) => {}
-                Err(e) if e.is_cancelled() => {
-                    stragglers.push(roles.get(&e.id()).copied().unwrap_or("unnamed task"));
-                }
-                Err(e) => log_join_failure(Err(e)),
+        while let Some(joined) = tasks.join_next_with_id().await {
+            match joined {
+                Err(e) if e.is_cancelled() => stragglers.push(roles[&e.id()]),
+                Err(e) => log_panic(e),
+                Ok(_) => {}
             }
         }
-        if stragglers.is_empty() { Drain::Graceful } else { Drain::Forced { stragglers } }
+        Drain { stragglers, failures }
     }
 
     /// Runs `cleanup` if budget remains, logging its start and its cut at the deadline; `None`
@@ -449,21 +459,16 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
 
         loop {
             tokio::select! {
-                maybe_result = self.join_set.join_next() => {
-                    match maybe_result {
-                        Some(Ok(_)) => {
-                            // Task completed successfully, continue monitoring.
-                        }
-                        Some(Err(e)) => {
-                            tracing::error!("A critical task failed: {:?}. Initiating shutdown.", e);
-                            self.cancellation_token.cancel();
-                        }
-                        None => {
-                            // All tasks have completed.
-                            break;
-                        }
+                joined = self.join_set.join_next_with_id() => match joined {
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => {
+                        let (role, message) = panic(&roles, e);
+                        tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
+                        self.cancellation_token.cancel();
+                        break;
                     }
-                }
+                    None => break,
+                },
                 _ = self.cancellation_token.cancelled() => {
                     // Cancellation requested externally, break the loop.
                     break;
@@ -496,18 +501,18 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
 
         let shutdown = Shutdown::start(self.config.shutdown_timeout);
 
-        // Services exit via cancellation or upstream channel closure; the HTTP server only once
-        // in-flight requests have drained. Stragglers are aborted at the drain deadline to keep
-        // cleanup's reserve — a handler parked that long may still write during cleanup, which
-        // SQLite serializes.
-        match shutdown.drain(&mut self.join_set, &roles).await {
-            Drain::Graceful => tracing::info!("All supervised tasks have completed."),
-            Drain::Forced { stragglers } => tracing::warn!(
-                ?stragglers,
+        // Stragglers are aborted at the drain deadline to keep cleanup's reserve. Aborting the
+        // HTTP server closes its listener; its in-flight handlers run until exit.
+        let drain = shutdown.drain(&mut self.join_set, &roles).await;
+        if drain.stragglers.is_empty() {
+            tracing::info!(failures = drain.failures, "All supervised tasks have completed.");
+        } else {
+            tracing::warn!(
+                stragglers = ?drain.stragglers,
                 elapsed_ms = shutdown.elapsed_ms(),
                 budget_ms = shutdown.budget_ms(),
-                "Supervised tasks exceeded the drain deadline; aborted them."
-            ),
+                "Supervised tasks exceeded the drain deadline; aborting them. Detached work they spawned — in-flight HTTP requests — runs until exit."
+            );
         }
 
         let cleanup_logic = async {
@@ -599,7 +604,7 @@ mod tests {
             done_tx.send(()).unwrap();
         });
 
-        assert!(matches!(shutdown.drain(&mut tasks, &roles).await, Drain::Graceful));
+        assert!(shutdown.drain(&mut tasks, &roles).await.stragglers.is_empty());
         let cleanup = async { done_rx.await.expect("task finished before cleanup started") };
         assert_eq!(shutdown.cleanup(cleanup).await, Some(()));
         assert!(Instant::now() < shutdown.deadline);
@@ -614,7 +619,7 @@ mod tests {
         let mut cleanup_polled = false;
 
         let drain = shutdown.drain(&mut tasks, &roles).await;
-        assert!(matches!(drain, Drain::Forced { stragglers } if stragglers == ["block ingestor"]));
+        assert_eq!(drain.stragglers, ["block ingestor"]);
         assert!(tasks.is_empty());
         assert_eq!(Instant::now(), shutdown.drain_by);
         assert_eq!(
@@ -660,5 +665,18 @@ mod tests {
             None
         );
         assert!(!cleanup_polled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_reports_panics_apart_from_stragglers() {
+        let shutdown = Shutdown::start(BUDGET);
+        let mut tasks = JoinSet::new();
+        let mut roles = Roles::new();
+        spawn(&mut tasks, &mut roles, "block ingestor", async { panic!("ingestor exploded") });
+        spawn(&mut tasks, &mut roles, "block processor", pending());
+
+        let drain = shutdown.drain(&mut tasks, &roles).await;
+        assert_eq!(drain.stragglers, ["block processor"]);
+        assert_eq!(drain.failures, 1);
     }
 }

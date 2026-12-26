@@ -21,7 +21,7 @@
 
 mod builder;
 
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 
 use argus_api::http_server;
 use argus_core::{
@@ -42,7 +42,7 @@ use argus_monitor::{MonitorManager, MonitorValidationError, MonitorValidator};
 use argus_providers::rpc::ProviderError;
 use builder::SupervisorBuilder;
 use thiserror::Error;
-use tokio::{signal, sync::mpsc};
+use tokio::{signal, sync::mpsc, task::JoinSet};
 
 use crate::context::AppMetrics;
 
@@ -113,6 +113,52 @@ pub enum SupervisorError {
     ActionDispatcher(#[from] ActionDispatcherError),
 }
 
+/// One wall-clock budget for the whole shutdown; a phase that outlives it is abandoned.
+struct Shutdown {
+    deadline: tokio::time::Instant,
+}
+
+/// How the supervised tasks stopped.
+enum Drain {
+    Graceful,
+    Forced { remaining: usize },
+}
+
+impl Shutdown {
+    fn start(timeout: Duration) -> Self {
+        Self { deadline: tokio::time::Instant::now() + timeout }
+    }
+
+    /// Joins `tasks` until the deadline, then aborts the rest. Panics are logged, not propagated.
+    async fn drain(&self, tasks: &mut JoinSet<()>) -> Drain {
+        let joined = tokio::time::timeout_at(self.deadline, async {
+            while let Some(joined) = tasks.join_next().await {
+                if let Err(e) = joined {
+                    tracing::error!("A supervised task failed during shutdown: {e}");
+                }
+            }
+        })
+        .await
+        .is_ok();
+        if joined {
+            return Drain::Graceful;
+        }
+        let remaining = tasks.len();
+        tasks.shutdown().await;
+        Drain::Forced { remaining }
+    }
+
+    /// Runs `phase` if budget remains; `None` when the deadline passes first.
+    async fn phase<F: Future>(&self, phase: F) -> Option<F::Output> {
+        // Tokio's Timeout polls the future before its delay, so an elapsed deadline must be
+        // checked here to keep the skip unpollled.
+        if tokio::time::Instant::now() >= self.deadline {
+            return None;
+        }
+        tokio::time::timeout_at(self.deadline, phase).await.ok()
+    }
+}
+
 /// The primary runtime manager for the application.
 ///
 /// The Supervisor owns all the major components (services) and is responsible
@@ -145,7 +191,7 @@ pub struct Supervisor<T: AppRepository + KeyValueStore + OutboxRepository + 'sta
     cancellation_token: tokio_util::sync::CancellationToken,
 
     /// A set of all spawned tasks that the supervisor is actively managing.
-    join_set: tokio::task::JoinSet<()>,
+    join_set: JoinSet<()>,
 
     /// The manager responsible for handling monitors.
     monitor_manager: Arc<MonitorManager>,
@@ -184,7 +230,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             filtering,
             alert_manager,
             cancellation_token: tokio_util::sync::CancellationToken::new(),
-            join_set: tokio::task::JoinSet::new(),
+            join_set: JoinSet::new(),
             monitor_manager,
             monitor_validator,
             action_dispatcher,
@@ -203,8 +249,8 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     ///    - Monitors the health of all spawned tasks via the `JoinSet`.
     ///    - Periodically calls `monitor_cycle` to perform the main
     ///      block-fetching logic.
-    /// 4. Upon shutdown, it waits for all tasks to complete and performs
-    ///    graceful cleanup of resources like the database connection.
+    /// 4. Upon shutdown, it joins all tasks and cleans up resources within one
+    ///    `shutdown_timeout` budget.
     pub async fn run(mut self) -> Result<(), SupervisorError> {
         // Clone the token for the signal handler task.
         let cancellation_token = self.cancellation_token.clone();
@@ -387,24 +433,19 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
 
         // --- Graceful Shutdown ---
 
-        // Every task observes the cancellation token and exits on its own — the HTTP server once
-        // in-flight requests have drained. Abort whatever is still running after the timeout.
-        let shutdown_timeout = self.config.shutdown_timeout;
-        if tokio::time::timeout(shutdown_timeout, async {
-            while self.join_set.join_next().await.is_some() {}
-        })
-        .await
-        .is_err()
-        {
-            tracing::warn!(
-                "Supervised tasks did not finish within {shutdown_timeout:?}. Aborting the rest."
-            );
-            self.join_set.shutdown().await;
-        }
-        tracing::info!("All supervised tasks have completed.");
+        let shutdown = Shutdown::start(self.config.shutdown_timeout);
 
-        // Perform final cleanup of resources, with a timeout.
-        tracing::info!("Starting graceful resource cleanup...");
+        // Services exit via cancellation or upstream channel closure; the HTTP server only once
+        // in-flight requests have drained. Tasks still parked at the deadline are aborted — and as
+        // axum's connection tasks are detached, their handlers may outlive us, so an exhausted
+        // budget skips cleanup rather than racing them for the repository.
+        match shutdown.drain(&mut self.join_set).await {
+            Drain::Graceful => tracing::info!("All supervised tasks have completed."),
+            Drain::Forced { remaining } => tracing::warn!(
+                remaining,
+                "Supervised tasks exceeded the shutdown budget; aborted the rest."
+            ),
+        }
 
         let cleanup_logic = async {
             // Shutdown the alert manager to flush any pending notifications.
@@ -439,13 +480,10 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             }
         };
 
-        if tokio::time::timeout(shutdown_timeout, cleanup_logic).await.is_err() {
-            tracing::warn!(
-                "Cleanup did not complete within the timeout of {:?}. Continuing shutdown.",
-                shutdown_timeout
-            );
-        } else {
-            tracing::info!("Cleanup completed successfully.");
+        tracing::info!("Starting graceful resource cleanup...");
+        match shutdown.phase(cleanup_logic).await {
+            Some(()) => tracing::info!("Cleanup completed successfully."),
+            None => tracing::warn!("Shutdown budget exhausted; cleanup did not run to completion."),
         }
 
         tracing::info!("Supervisor shutdown complete.");
@@ -462,5 +500,73 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     /// Updates the monitors managed by the `MonitorManager`
     pub fn update_monitors(&self, monitors: Vec<Monitor>) {
         self.monitor_manager.update(monitors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use tokio::{
+        sync::oneshot,
+        task::JoinSet,
+        time::{Duration, Instant},
+    };
+
+    use super::*;
+
+    const BUDGET: Duration = Duration::from_secs(10);
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_joins_tasks_then_cleanup_runs_on_the_remaining_budget() {
+        let shutdown = Shutdown::start(BUDGET);
+        let (done_tx, done_rx) = oneshot::channel();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            done_tx.send(()).unwrap();
+        });
+
+        assert!(matches!(shutdown.drain(&mut tasks).await, Drain::Graceful));
+        let cleanup = async { done_rx.await.expect("task finished before cleanup started") };
+        assert_eq!(shutdown.phase(cleanup).await, Some(()));
+        assert!(Instant::now() < shutdown.deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_aborts_stragglers_at_the_deadline_and_starves_cleanup() {
+        let shutdown = Shutdown::start(BUDGET);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(pending());
+        let mut cleanup_polled = false;
+
+        assert!(matches!(shutdown.drain(&mut tasks).await, Drain::Forced { remaining: 1 }));
+        assert!(tasks.is_empty());
+        assert_eq!(Instant::now(), shutdown.deadline);
+        assert!(
+            shutdown
+                .phase(async {
+                    cleanup_polled = true;
+                })
+                .await
+                .is_none()
+        );
+        assert!(!cleanup_polled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_is_cut_at_the_shared_deadline() {
+        let shutdown = Shutdown::start(BUDGET);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+        });
+        shutdown.drain(&mut tasks).await;
+
+        let cleanup = async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        };
+        assert!(shutdown.phase(cleanup).await.is_none());
+        assert_eq!(Instant::now(), shutdown.deadline);
     }
 }

@@ -126,6 +126,7 @@ argus-monitor = { path = "crates/argus-monitor", features = ["test-utils"] }
 mockall.workspace = true
 mockito.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [profile.release]
 lto = true

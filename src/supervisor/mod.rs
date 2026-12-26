@@ -126,9 +126,13 @@ fn spawn(
     roles.insert(id, role);
 }
 
+fn role(roles: &Roles, id: tokio::task::Id) -> &'static str {
+    roles.get(&id).copied().expect("every supervised task is named")
+}
+
 /// A panicked task's role and panic message.
-fn panic(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, String) {
-    let role = roles[&e.id()];
+fn panic_details(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, String) {
+    let role = role(roles, e.id());
     let payload = e.try_into_panic().expect("not a cancellation");
     let message = payload
         .downcast_ref::<&str>()
@@ -180,7 +184,7 @@ impl Shutdown {
     async fn drain(&self, tasks: &mut JoinSet<()>, roles: &Roles) -> Drain {
         let mut failures = 0;
         let mut log_panic = |e: tokio::task::JoinError| {
-            let (role, message) = panic(roles, e);
+            let (role, message) = panic_details(roles, e);
             failures += 1;
             tracing::error!(role, message, "A supervised task panicked.");
         };
@@ -200,7 +204,7 @@ impl Shutdown {
         let mut stragglers = Vec::new();
         while let Some(joined) = tasks.join_next_with_id().await {
             match joined {
-                Err(e) if e.is_cancelled() => stragglers.push(roles[&e.id()]),
+                Err(e) if e.is_cancelled() => stragglers.push(role(roles, e.id())),
                 Err(e) => log_panic(e),
                 Ok(_) => {}
             }
@@ -460,9 +464,19 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         loop {
             tokio::select! {
                 joined = self.join_set.join_next_with_id() => match joined {
-                    Some(Ok(_)) => {}
+                    Some(Ok((id, ()))) => {
+                        // Services return only once cancelled; an un-cancelled return is a death.
+                        if !self.cancellation_token.is_cancelled() {
+                            tracing::error!(
+                                role = role(&roles, id),
+                                "A supervised task returned before cancellation. Initiating shutdown."
+                            );
+                            self.cancellation_token.cancel();
+                        }
+                        break;
+                    }
                     Some(Err(e)) => {
-                        let (role, message) = panic(&roles, e);
+                        let (role, message) = panic_details(&roles, e);
                         tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
                         self.cancellation_token.cancel();
                         break;

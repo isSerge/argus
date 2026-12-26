@@ -142,8 +142,8 @@ fn panic(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, String) {
 /// never costs the alert-manager flush, outbox drain, or WAL checkpoint.
 const DRAIN_FRACTION: f64 = 0.75;
 
-/// One wall-clock budget for the whole shutdown: the drain may spend up to three quarters,
-/// cleanup gets the rest, and a phase that outlives it is abandoned.
+/// One wall-clock budget for waiting on shutdown: the drain may spend up to three quarters,
+/// cleanup gets the rest; what outlives it is abandoned.
 struct Shutdown {
     start: tokio::time::Instant,
     drain_by: tokio::time::Instant,

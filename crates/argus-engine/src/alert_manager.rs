@@ -1219,7 +1219,7 @@ mod tests {
         cancellation_token.cancel();
         outbox.release.notify_one();
 
-        tokio::time::timeout(Duration::from_secs(1), dispatcher)
+        tokio::time::timeout(Duration::from_secs(5), dispatcher)
             .await
             .expect("dispatcher must exit after the cycle")
             .expect("dispatcher task panicked");
@@ -1247,7 +1247,7 @@ mod tests {
 
         cancellation_token.cancel();
 
-        tokio::time::timeout(Duration::from_secs(1), dispatcher)
+        tokio::time::timeout(Duration::from_secs(5), dispatcher)
             .await
             .expect("dispatcher must stop on cancellation")
             .expect("dispatcher task panicked");

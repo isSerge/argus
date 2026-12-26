@@ -43,7 +43,7 @@ rpc_retry_config:
 
 # Optional: Configuration for graceful shutdown timeout.
 # If this section is omitted, the default value of 30 seconds will be used.
-shutdown_timeout_secs: 30
+shutdown_timeout: 30
 
 # API server configuration
 server:

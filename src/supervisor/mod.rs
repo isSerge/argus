@@ -132,6 +132,10 @@ fn log_join_failure(joined: Result<(), tokio::task::JoinError>) {
     }
 }
 
+/// Share of `shutdown_timeout` the drain may spend; cleanup gets the rest, so a straggler
+/// never costs the alert-manager flush, outbox drain, or WAL checkpoint.
+const DRAIN_FRACTION: f64 = 0.75;
+
 /// One wall-clock budget for the whole shutdown: the drain may spend up to three quarters,
 /// cleanup gets the rest, and a phase that outlives it is abandoned.
 struct Shutdown {
@@ -152,7 +156,7 @@ enum Drain {
 impl Shutdown {
     fn start(timeout: Duration) -> Self {
         let start = tokio::time::Instant::now();
-        Self { start, drain_by: start + timeout.mul_f64(0.75), deadline: start + timeout }
+        Self { start, drain_by: start + timeout.mul_f64(DRAIN_FRACTION), deadline: start + timeout }
     }
 
     fn exhausted(&self) -> bool {

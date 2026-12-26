@@ -15,7 +15,6 @@ use super::{
 };
 use crate::models::NetworkId;
 
-/// Provides the default value for shutdown_timeout_secs.
 fn default_shutdown_timeout() -> Duration {
     Duration::from_secs(30)
 }
@@ -120,7 +119,9 @@ pub struct AppConfig {
     /// table in `docs/src/user_guide/app_yaml.md`.
     pub confirmation_blocks: u64,
 
-    /// The maximum time in seconds to wait for graceful shutdown.
+    /// Bounds waiting for the whole graceful shutdown, in seconds: in-flight API requests and
+    /// supervised tasks get at most three quarters; the rest is reserved for flushing state
+    /// (alert manager, outbox queue, WAL checkpoint).
     #[serde(
         deserialize_with = "deserialize_duration_from_seconds",
         serialize_with = "serialize_duration_to_seconds",

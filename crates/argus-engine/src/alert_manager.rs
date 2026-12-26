@@ -17,6 +17,7 @@ use argus_dispatch::{ActionPayload, error::ActionDispatcherError};
 use dashmap::DashMap;
 use thiserror::Error;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 /// The AlertManager is responsible for processing monitor matches, applying
 /// notification policies (throttling, aggregation, etc.) and enqueuing
@@ -424,11 +425,18 @@ impl<K: KeyValueStore, O: OutboxRepository> AlertManager<K, O> {
     /// Runs a background task to enqueue expired aggregation windows to the
     /// Outbox. This should be spawned as a long-running task by the
     /// Supervisor.
-    pub async fn run_aggregation_dispatcher(&self, check_interval: Duration) {
+    pub async fn run_aggregation_dispatcher(
+        &self,
+        check_interval: Duration,
+        cancellation_token: CancellationToken,
+    ) {
         let mut interval = tokio::time::interval(check_interval);
 
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {}
+                _ = cancellation_token.cancelled() => break,
+            }
             tracing::debug!("Running aggregation dispatcher check...");
 
             // Log errors from the check, but we never stop the loop.
@@ -1152,12 +1160,13 @@ mod tests {
         let outbox = Arc::new(ParkedOutbox::default());
         let alert_manager = aggregation_manager(1, kv_mock, outbox.clone()).await;
 
-        // Mirrors `argus::supervisor::Supervisor::run`'s `join_set.shutdown()`, which aborts the
-        // dispatcher mid-enqueue.
+        // Pins robustness to an abort landing mid-enqueue (e.g. runtime shutdown).
         let dispatcher = {
             let manager = Arc::clone(&alert_manager);
             tokio::spawn(async move {
-                manager.run_aggregation_dispatcher(Duration::from_secs(3600)).await
+                manager
+                    .run_aggregation_dispatcher(Duration::from_secs(3600), CancellationToken::new())
+                    .await
             })
         };
         outbox.entered.notified().await;

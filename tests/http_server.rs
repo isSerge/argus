@@ -21,3 +21,6 @@ mod config_signal;
 
 #[path = "http_server/health.rs"]
 mod health;
+
+#[path = "http_server/shutdown.rs"]
+mod shutdown;

@@ -252,17 +252,20 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         if self.config.server.api_key.is_some() {
             tracing::info!("Starting HTTP server...");
             let server_config_clone = Arc::clone(&self.config);
-            let http_cancellation_token = self.cancellation_token.clone();
             let server_repo_clone = Arc::clone(&self.state);
             let monitor_validator_clone = Arc::clone(&self.monitor_validator);
             let app_metrics_clone = self.app_metrics.clone();
+            let http_shutdown = self.cancellation_token.clone().cancelled_owned();
             self.join_set.spawn(async move {
-                tokio::select! {
-                    _ = http_server::run_server_from_config(server_config_clone, server_repo_clone, app_metrics_clone, config_tx, monitor_validator_clone) => {},
-                    _ = http_cancellation_token.cancelled() => {
-                        tracing::info!("HTTP server received shutdown signal.");
-                    }
-                }
+                http_server::run_server_from_config(
+                    server_config_clone,
+                    server_repo_clone,
+                    app_metrics_clone,
+                    config_tx,
+                    monitor_validator_clone,
+                    http_shutdown,
+                )
+                .await;
             });
         } else {
             tracing::warn!("HTTP server is disabled because no API key is configured.");
@@ -317,8 +320,11 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         // Spawn the AlertManager's background aggregation dispatcher.
         let dispatcher_alert_manager = Arc::clone(&self.alert_manager);
         let aggregation_check_interval = self.config.aggregation_check_interval_secs;
+        let dispatcher_token = self.cancellation_token.clone();
         self.join_set.spawn(async move {
-            dispatcher_alert_manager.run_aggregation_dispatcher(aggregation_check_interval).await;
+            dispatcher_alert_manager
+                .run_aggregation_dispatcher(aggregation_check_interval, dispatcher_token)
+                .await;
         });
 
         // Spawn the OutboxProcessor service
@@ -376,18 +382,29 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             }
         }
 
-        // In-flight API writes during cleanup must see a dead receiver, so the lost reload is logged.
+        // In-flight API writes during shutdown must see a dead receiver, so the lost reload is logged.
         drop(config_rx);
 
         // --- Graceful Shutdown ---
 
-        // Ensure all spawned tasks are properly awaited before cleanup.
-        self.join_set.shutdown().await;
+        // Every task observes the cancellation token and exits on its own — the HTTP server once
+        // in-flight requests have drained. Abort whatever is still running after the timeout.
+        let shutdown_timeout = self.config.shutdown_timeout;
+        if tokio::time::timeout(shutdown_timeout, async {
+            while self.join_set.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                "Supervised tasks did not finish within {shutdown_timeout:?}. Aborting the rest."
+            );
+            self.join_set.shutdown().await;
+        }
         tracing::info!("All supervised tasks have completed.");
 
         // Perform final cleanup of resources, with a timeout.
         tracing::info!("Starting graceful resource cleanup...");
-        let shutdown_timeout = self.config.shutdown_timeout;
 
         let cleanup_logic = async {
             // Shutdown the alert manager to flush any pending notifications.

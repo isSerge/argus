@@ -15,6 +15,7 @@ use argus_monitor::test_utils::create_monitor_validator;
 use argus_store::SqliteStateRepository;
 use reqwest::Client;
 use tokio::{sync::watch, task};
+use tokio_util::sync::CancellationToken;
 
 pub async fn create_test_repo() -> Arc<SqliteStateRepository> {
     let repo = SqliteStateRepository::new("sqlite::memory:")
@@ -42,6 +43,7 @@ pub fn create_test_server_config(address: &str) -> Arc<AppConfig> {
 pub struct TestServer {
     pub address: SocketAddr,
     pub server_handle: task::JoinHandle<()>,
+    pub shutdown: CancellationToken,
     pub client: Client,
     /// Clone of the metrics the server holds, for simulating ingestor states.
     pub app_metrics: AppMetrics,
@@ -70,6 +72,7 @@ impl TestServer {
 
         let metrics = AppMetrics::default();
         let (config_tx, config_rx) = watch::channel(());
+        let shutdown = CancellationToken::new();
 
         // Create a basic MonitorValidator for tests
         let actions = repo.get_actions(&config.network_id).await.unwrap_or_default();
@@ -78,6 +81,7 @@ impl TestServer {
         // Clones are kept on TestServer so tests can drive ingestor state.
         let server_config = config.clone();
         let server_metrics = metrics.clone();
+        let server_shutdown = shutdown.clone();
         let server_handle = task::spawn(async move {
             http_server::run_server_from_config(
                 server_config,
@@ -85,6 +89,7 @@ impl TestServer {
                 server_metrics,
                 config_tx,
                 monitor_validator,
+                server_shutdown.cancelled_owned(),
             )
             .await;
         });
@@ -95,6 +100,7 @@ impl TestServer {
         Self {
             address: addr,
             server_handle,
+            shutdown,
             client: Client::new(),
             app_metrics: metrics,
             config,

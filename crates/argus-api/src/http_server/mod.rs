@@ -10,7 +10,7 @@ mod status;
 #[cfg(test)]
 mod test_support;
 
-use std::{net::SocketAddr, sync::Arc, sync::atomic::AtomicBool};
+use std::{future::Future, net::SocketAddr, sync::Arc, sync::atomic::AtomicBool};
 
 use abi::{delete_abi, get_abi_by_name, list_abis, upload_abi};
 use actions::{create_action, delete_action, get_action_details, get_actions, update_action};
@@ -69,13 +69,15 @@ fn signal_config_change(config_tx: &watch::Sender<()>, op: &str) {
     }
 }
 
-/// Runs the HTTP server based on the provided application configuration.
+/// Runs the HTTP server until `shutdown` resolves; then stops accepting connections, lets
+/// in-flight requests finish, and returns.
 pub async fn run_server_from_config(
     config: Arc<AppConfig>,
     repo: Arc<dyn AppRepository>,
     app_metrics: AppMetrics,
     config_tx: watch::Sender<()>,
     monitor_validator: Arc<MonitorValidator>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
 ) {
     let addr: SocketAddr =
         config.server.listen_address.parse().expect("Invalid server.listen_address format");
@@ -158,7 +160,13 @@ pub async fn run_server_from_config(
 
     tracing::info!("HTTP server listening on {}", addr);
 
-    axum::serve(listener, app.into_make_service()).await.expect("Server failed");
+    axum::serve(listener, app.into_make_service())
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            tracing::info!("HTTP server shutting down; draining in-flight requests.");
+        })
+        .await
+        .expect("Server failed");
 }
 
 #[cfg(test)]

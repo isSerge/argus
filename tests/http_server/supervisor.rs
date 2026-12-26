@@ -47,7 +47,7 @@ struct ParkedWrite {
     repo: Arc<SqliteStateRepository>,
     address: SocketAddr,
     stream: TcpStream,
-    /// Makes the block ingestor panic on its next poll: the task-failure trigger.
+    /// Task-failure trigger: the ingestor panics on its next poll.
     fail: Arc<AtomicBool>,
     run: JoinHandle<Result<(), SupervisorError>>,
 }
@@ -57,16 +57,15 @@ async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     drop(listener);
+    // The server rebinds this port; a process stealing it surfaces as `connect`'s timeout.
     let config = AppConfig {
         server: ServerConfig {
             listen_address: address.to_string(),
             api_key: Some("test-key".to_string()),
             ..Default::default()
         },
+        // The derived `Default` carries zeros `run` cannot start with (`channel(0)`, `interval(ZERO)`).
         polling_interval_ms: Duration::from_millis(50),
-        // `AppConfig`'s derived `Default` carries zeros that `run` cannot start with
-        // (`mpsc::channel(0)` and `tokio::time::interval(ZERO)` panic, and a zero
-        // shutdown budget aborts the drain); mirror the production defaults.
         block_chunk_size: 100,
         notification_channel_capacity: 1024,
         aggregation_check_interval_secs: Duration::from_secs(5),
@@ -74,8 +73,7 @@ async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
         ..Default::default()
     };
 
-    // The ingestor polls the chain head on that interval; the first poll after `fail` is set
-    // panics, which the supervisor treats as a critical task failure.
+    // The first poll after `fail` is set panics: a critical task failure.
     let fail = Arc::new(AtomicBool::new(false));
     let mut data_source = MockDataSource::new();
     {
@@ -114,8 +112,7 @@ async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
     );
     let run = tokio::spawn(supervisor.run());
 
-    // Hyper answers `100 Continue` only once the handler starts reading the body, so seeing it
-    // means the request is in flight; the withheld body keeps the handler parked.
+    // Hyper answers `100 Continue` only once the handler polls the body; the withheld body parks it.
     let mut stream = connect(address).await;
     let head = format!(
         "POST /monitors HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer test-key\r\n\
@@ -131,8 +128,8 @@ async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
     ParkedWrite { repo, address, stream, fail, run }
 }
 
-/// The listener closes while the request is still parked, `run` keeps draining, then the
-/// released write is answered and persisted before `run` returns.
+/// The listener closes while the request is parked, `run` keeps draining, and the released write
+/// is answered and persisted before `run` returns.
 async fn assert_drained(ParkedWrite { repo, address, mut stream, mut run, .. }: ParkedWrite) {
     wait_until_refusing(address).await;
     assert!(
@@ -158,6 +155,8 @@ async fn assert_drained(ParkedWrite { repo, address, mut stream, mut run, .. }: 
     );
 }
 
+/// A task failure while a write is in flight must not return from `run` before the write is
+/// answered and persisted.
 #[tokio::test]
 async fn task_failure_answers_in_flight_writes_before_returning() {
     let _serial = SERIAL.lock().await;
@@ -166,18 +165,30 @@ async fn task_failure_answers_in_flight_writes_before_returning() {
     assert_drained(parked).await;
 }
 
-#[tokio::test]
-async fn sigterm_answers_in_flight_writes_before_returning() {
+/// `raise` is safe only once `run` polled `shutdown_signal` (before the `100 Continue`); the signal
+/// is process-wide, so `SERIAL` holds other supervisors down.
+async fn signal_answers_in_flight_writes_before_returning(signal: libc::c_int) {
     let _serial = SERIAL.lock().await;
     let parked = parked_write(Duration::from_secs(30)).await;
-    // SAFETY: `raise` delivers the signal to this thread's process, like `kill -TERM` would.
-    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+    // SAFETY: the supervisor's registered handler takes the signal, like `kill`.
+    assert_eq!(unsafe { libc::raise(signal) }, 0);
     assert_drained(parked).await;
 }
 
-/// A write that outlives the drain deadline is not waited for: `run` aborts the server at the
-/// drain deadline, runs cleanup on the reserve, and returns; the parked handler then finishes on
-/// the runtime and its write lands after cleanup.
+/// `docker stop`'s path: SIGTERM while a write is in flight.
+#[tokio::test]
+async fn sigterm_answers_in_flight_writes_before_returning() {
+    signal_answers_in_flight_writes_before_returning(libc::SIGTERM).await;
+}
+
+/// SIGINT is the other registered signal and takes the same path.
+#[tokio::test]
+async fn sigint_answers_in_flight_writes_before_returning() {
+    signal_answers_in_flight_writes_before_returning(libc::SIGINT).await;
+}
+
+/// `run` aborts the server at the drain deadline, runs cleanup on the reserve, and returns; the
+/// parked handler finishes afterwards, its write landing after cleanup.
 #[tokio::test]
 async fn run_forces_drain_when_a_write_outlives_the_drain_deadline() {
     let _serial = SERIAL.lock().await;

@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -7,8 +8,10 @@ use std::{
     time::Duration,
 };
 
-use argus::context::AppMetrics;
-use argus::supervisor::Supervisor;
+use argus::{
+    context::AppMetrics,
+    supervisor::{Supervisor, SupervisorError},
+};
 use argus_abi::AbiService;
 use argus_core::{
     config::{AppConfig, RhaiConfig, ServerConfig},
@@ -23,7 +26,12 @@ use argus_engine::{
 };
 use argus_monitor::{MonitorManager, test_utils::create_monitor_validator};
 use argus_rhai::RhaiCompiler;
-use tokio::{io::AsyncWriteExt, net::TcpListener};
+use argus_store::SqliteStateRepository;
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
 
 use crate::helpers::*;
 
@@ -31,8 +39,20 @@ const MONITOR_BODY: &str = r#"{"name":"Shutdown Monitor","network":"testnet","ad
 const DEADLINE: Duration = Duration::from_secs(5);
 const DRAIN_WINDOW: Duration = Duration::from_secs(1);
 
-#[tokio::test]
-async fn run_answers_in_flight_writes_before_returning() {
+/// Serializes tests that deliver process-wide signals and bind-and-release their port.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A running supervisor with one write parked in its HTTP server (`100 Continue` seen, body withheld).
+struct ParkedWrite {
+    repo: Arc<SqliteStateRepository>,
+    address: SocketAddr,
+    stream: TcpStream,
+    /// Makes the block ingestor panic on its next poll: the task-failure trigger.
+    fail: Arc<AtomicBool>,
+    run: JoinHandle<Result<(), SupervisorError>>,
+}
+
+async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
     let repo = create_test_repo().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
@@ -50,7 +70,7 @@ async fn run_answers_in_flight_writes_before_returning() {
         block_chunk_size: 100,
         notification_channel_capacity: 1024,
         aggregation_check_interval_secs: Duration::from_secs(5),
-        shutdown_timeout: Duration::from_secs(30),
+        shutdown_timeout,
         ..Default::default()
     };
 
@@ -92,7 +112,7 @@ async fn run_answers_in_flight_writes_before_returning() {
         Arc::new(create_monitor_validator(&[], None).await),
         Arc::new(ActionDispatcher::new(actions, http_base_config).await.expect("dispatcher")),
     );
-    let mut run = tokio::spawn(supervisor.run());
+    let run = tokio::spawn(supervisor.run());
 
     // Hyper answers `100 Continue` only once the handler starts reading the body, so seeing it
     // means the request is in flight; the withheld body keeps the handler parked.
@@ -103,21 +123,28 @@ async fn run_answers_in_flight_writes_before_returning() {
         MONITOR_BODY.len()
     );
     stream.write_all(head.as_bytes()).await.expect("send request head");
-    assert!(read_head(&mut stream).await.starts_with("HTTP/1.1 100 Continue"));
+    let interim = tokio::time::timeout(DEADLINE, read_head(&mut stream))
+        .await
+        .expect("100 Continue within the deadline");
+    assert!(interim.starts_with("HTTP/1.1 100 Continue"), "{interim}");
 
-    fail.store(true, Ordering::SeqCst);
+    ParkedWrite { repo, address, stream, fail, run }
+}
 
-    // Shutdown starts: the listener closes while the request is still parked…
+/// The listener closes while the request is still parked, `run` keeps draining, then the
+/// released write is answered and persisted before `run` returns.
+async fn assert_drained(ParkedWrite { repo, address, mut stream, mut run, .. }: ParkedWrite) {
     wait_until_refusing(address).await;
-    // …and `run` keeps draining instead of returning.
     assert!(
         tokio::time::timeout(DRAIN_WINDOW, &mut run).await.is_err(),
         "run must wait for the in-flight request"
     );
 
-    // Releasing the body lets the handler run: the write is persisted and answered.
     stream.write_all(MONITOR_BODY.as_bytes()).await.expect("send body");
-    assert!(read_head(&mut stream).await.starts_with("HTTP/1.1 201 Created"));
+    let final_head = tokio::time::timeout(DEADLINE, read_head(&mut stream))
+        .await
+        .expect("response within the deadline");
+    assert!(final_head.starts_with("HTTP/1.1 201 Created"), "{final_head}");
 
     tokio::time::timeout(DEADLINE, run)
         .await
@@ -129,4 +156,21 @@ async fn run_answers_in_flight_writes_before_returning() {
         monitors.iter().map(|monitor| monitor.name.as_str()).collect::<Vec<_>>(),
         ["Shutdown Monitor"]
     );
+}
+
+#[tokio::test]
+async fn task_failure_answers_in_flight_writes_before_returning() {
+    let _serial = SERIAL.lock().await;
+    let parked = parked_write(Duration::from_secs(30)).await;
+    parked.fail.store(true, Ordering::SeqCst);
+    assert_drained(parked).await;
+}
+
+#[tokio::test]
+async fn sigterm_answers_in_flight_writes_before_returning() {
+    let _serial = SERIAL.lock().await;
+    let parked = parked_write(Duration::from_secs(30)).await;
+    // SAFETY: `raise` delivers the signal to this thread's process, like `kill -TERM` would.
+    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+    assert_drained(parked).await;
 }

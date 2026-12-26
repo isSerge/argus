@@ -270,6 +270,19 @@ pub struct Supervisor<T: AppRepository + KeyValueStore + OutboxRepository + 'sta
     action_dispatcher: Arc<ActionDispatcher>,
 }
 
+/// A supervisor that cannot hear `docker stop` must not start.
+async fn shutdown_signal() -> &'static str {
+    let interrupt = signal::unix::signal(signal::unix::SignalKind::interrupt());
+    let terminate = signal::unix::signal(signal::unix::SignalKind::terminate());
+    match (interrupt, terminate) {
+        (Ok(mut interrupt), Ok(mut terminate)) => tokio::select! {
+            _ = interrupt.recv() => "SIGINT (Ctrl+C)",
+            _ = terminate.recv() => "SIGTERM",
+        },
+        (Err(e), _) | (_, Err(e)) => panic!("Failed to register signal handler: {e}"),
+    }
+}
+
 impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T> {
     /// Creates a new Supervisor instance with all its required components.
     ///
@@ -316,23 +329,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     pub async fn run(mut self) -> Result<(), SupervisorError> {
         // Process signals are inputs to the supervision loop, not supervised services: a task
         // failure must not wait on a signal listener to drain.
-        #[cfg(unix)]
-        let signal_received = async {
-            let interrupt = signal::unix::signal(signal::unix::SignalKind::interrupt());
-            let terminate = signal::unix::signal(signal::unix::SignalKind::terminate());
-            match (interrupt, terminate) {
-                (Ok(mut interrupt), Ok(mut terminate)) => tokio::select! {
-                    _ = interrupt.recv() => "SIGINT (Ctrl+C)",
-                    _ = terminate.recv() => "SIGTERM",
-                },
-                (Err(e), _) | (_, Err(e)) => panic!("Failed to register signal handler: {e}"),
-            }
-        };
-        #[cfg(not(unix))]
-        let signal_received = async {
-            let _ = signal::ctrl_c().await;
-            "SIGINT (Ctrl+C)"
-        };
+        let signal_received = shutdown_signal();
         tokio::pin!(signal_received);
 
         // --- Service Initialization ---

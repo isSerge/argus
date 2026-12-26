@@ -21,7 +21,7 @@
 
 mod builder;
 
-use std::sync::Arc;
+use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use argus_api::http_server;
 use argus_core::{
@@ -42,7 +42,7 @@ use argus_monitor::{MonitorManager, MonitorValidationError, MonitorValidator};
 use argus_providers::rpc::ProviderError;
 use builder::SupervisorBuilder;
 use thiserror::Error;
-use tokio::{signal, sync::mpsc};
+use tokio::{signal, sync::mpsc, task::JoinSet};
 
 use crate::context::AppMetrics;
 
@@ -113,6 +113,131 @@ pub enum SupervisorError {
     ActionDispatcher(#[from] ActionDispatcherError),
 }
 
+/// Names every supervised task so a forced drain can say which ones straggled.
+type Roles = HashMap<tokio::task::Id, &'static str>;
+
+fn spawn(
+    tasks: &mut JoinSet<()>,
+    roles: &mut Roles,
+    role: &'static str,
+    task: impl Future<Output = ()> + Send + 'static,
+) {
+    let id = tasks.spawn(task).id();
+    roles.insert(id, role);
+}
+
+fn role(roles: &Roles, id: tokio::task::Id) -> &'static str {
+    roles.get(&id).copied().expect("every supervised task is named")
+}
+
+/// A panicked task's role and panic message.
+fn panic_details(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, String) {
+    let role = role(roles, e.id());
+    let payload = e.try_into_panic().expect("not a cancellation");
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".to_string());
+    (role, message)
+}
+
+/// Share of `shutdown_timeout` the drain may spend; cleanup gets the rest, so a straggler
+/// never costs the alert-manager flush, outbox drain, or WAL checkpoint.
+const DRAIN_FRACTION: f64 = 0.75;
+
+/// One wall-clock budget for waiting on shutdown: the drain may spend up to three quarters,
+/// cleanup gets the rest; what outlives it is abandoned.
+struct Shutdown {
+    start: tokio::time::Instant,
+    drain_by: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+}
+
+/// Outcome of the drain: `stragglers` is empty when every task finished before the deadline.
+struct Drain {
+    stragglers: Vec<&'static str>,
+    /// Panicked-task count.
+    failures: usize,
+}
+
+impl Shutdown {
+    fn start(timeout: Duration) -> Self {
+        let start = tokio::time::Instant::now();
+        Self { start, drain_by: start + timeout.mul_f64(DRAIN_FRACTION), deadline: start + timeout }
+    }
+
+    fn exhausted(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline
+    }
+
+    fn elapsed_ms(&self) -> u128 {
+        self.start.elapsed().as_millis()
+    }
+
+    fn budget_ms(&self) -> u128 {
+        (self.deadline - self.start).as_millis()
+    }
+
+    /// Joins `tasks` until `drain_by`, then aborts and joins the rest. Finished tasks are not
+    /// stragglers; panics are logged, never propagated.
+    async fn drain(&self, tasks: &mut JoinSet<()>, roles: &Roles) -> Drain {
+        let mut failures = 0;
+        let mut log_panic = |e: tokio::task::JoinError| {
+            let (role, message) = panic_details(roles, e);
+            failures += 1;
+            tracing::error!(role, message, "A supervised task panicked.");
+        };
+        let drained = tokio::time::timeout_at(self.drain_by, async {
+            while let Some(joined) = tasks.join_next_with_id().await {
+                if let Err(e) = joined {
+                    log_panic(e);
+                }
+            }
+        })
+        .await
+        .is_ok();
+        if drained {
+            return Drain { stragglers: Vec::new(), failures };
+        }
+        tasks.abort_all();
+        let mut stragglers = Vec::new();
+        while let Some(joined) = tasks.join_next_with_id().await {
+            match joined {
+                Err(e) if e.is_cancelled() => stragglers.push(role(roles, e.id())),
+                Err(e) => log_panic(e),
+                Ok(_) => {}
+            }
+        }
+        Drain { stragglers, failures }
+    }
+
+    /// Runs `cleanup` if budget remains, logging its start and its cut at the deadline; `None`
+    /// when it did not run to completion.
+    async fn cleanup<F: Future>(&self, cleanup: F) -> Option<F::Output> {
+        if self.exhausted() {
+            tracing::warn!(
+                elapsed_ms = self.elapsed_ms(),
+                budget_ms = self.budget_ms(),
+                "Shutdown budget exhausted; cleanup skipped."
+            );
+            return None;
+        }
+        tracing::info!("Starting graceful resource cleanup...");
+        match tokio::time::timeout_at(self.deadline, cleanup).await {
+            Ok(output) => Some(output),
+            Err(_) => {
+                tracing::warn!(
+                    elapsed_ms = self.elapsed_ms(),
+                    budget_ms = self.budget_ms(),
+                    "Cleanup cut short at the shutdown deadline."
+                );
+                None
+            }
+        }
+    }
+}
+
 /// The primary runtime manager for the application.
 ///
 /// The Supervisor owns all the major components (services) and is responsible
@@ -145,7 +270,7 @@ pub struct Supervisor<T: AppRepository + KeyValueStore + OutboxRepository + 'sta
     cancellation_token: tokio_util::sync::CancellationToken,
 
     /// A set of all spawned tasks that the supervisor is actively managing.
-    join_set: tokio::task::JoinSet<()>,
+    join_set: JoinSet<()>,
 
     /// The manager responsible for handling monitors.
     monitor_manager: Arc<MonitorManager>,
@@ -157,6 +282,19 @@ pub struct Supervisor<T: AppRepository + KeyValueStore + OutboxRepository + 'sta
     /// The action dispatcher responsible for executing actions based on monitor
     /// matches.
     action_dispatcher: Arc<ActionDispatcher>,
+}
+
+/// A supervisor that cannot hear `docker stop` must not start.
+async fn shutdown_signal() -> &'static str {
+    let interrupt = signal::unix::signal(signal::unix::SignalKind::interrupt());
+    let terminate = signal::unix::signal(signal::unix::SignalKind::terminate());
+    match (interrupt, terminate) {
+        (Ok(mut interrupt), Ok(mut terminate)) => tokio::select! {
+            _ = interrupt.recv() => "SIGINT (Ctrl+C)",
+            _ = terminate.recv() => "SIGTERM",
+        },
+        (Err(e), _) | (_, Err(e)) => panic!("Failed to register signal handler: {e}"),
+    }
 }
 
 impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T> {
@@ -184,7 +322,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             filtering,
             alert_manager,
             cancellation_token: tokio_util::sync::CancellationToken::new(),
-            join_set: tokio::task::JoinSet::new(),
+            join_set: JoinSet::new(),
             monitor_manager,
             monitor_validator,
             action_dispatcher,
@@ -195,43 +333,21 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     ///
     /// This method is the main entry point for the application's runtime. It
     /// performs the following steps:
-    /// 1. Spawns a signal handler to listen for `SIGINT` (Ctrl+C) and
-    ///    `SIGTERM`.
+    /// 1. Listens for `SIGINT` (Ctrl+C) and `SIGTERM` alongside task health.
     /// 2. Spawns the `FilteringEngine` as a long-running background task.
     /// 3. Enters the main `select!` loop, which concurrently:
     ///    - Listens for the shutdown signal.
     ///    - Monitors the health of all spawned tasks via the `JoinSet`.
-    ///    - Periodically calls `monitor_cycle` to perform the main
-    ///      block-fetching logic.
-    /// 4. Upon shutdown, it waits for all tasks to complete and performs
-    ///    graceful cleanup of resources like the database connection.
+    /// 4. Upon shutdown, it joins the tasks and cleans up within one `shutdown_timeout` budget,
+    ///    of which the drain may spend up to three quarters.
     pub async fn run(mut self) -> Result<(), SupervisorError> {
-        // Clone the token for the signal handler task.
-        let cancellation_token = self.cancellation_token.clone();
-
-        // Spawn a task to listen for shutdown signals.
-        self.join_set.spawn(async move {
-            let ctrl_c = signal::ctrl_c();
-            #[cfg(unix)]
-            let terminate = async {
-                signal::unix::signal(signal::unix::SignalKind::terminate())
-                    .expect("Failed to register SIGTERM handler")
-                    .recv()
-                    .await;
-            };
-            #[cfg(not(unix))]
-            let terminate = std::future::pending::<()>();
-
-            tokio::select! {
-                _ = ctrl_c => tracing::info!("SIGINT (Ctrl+C) received, initiating graceful shutdown."),
-                _ = terminate => tracing::info!("SIGTERM received, initiating graceful shutdown."),
-            }
-
-            // Notify all other tasks to begin shutting down.
-            cancellation_token.cancel();
-        });
+        // Process signals are inputs to the supervision loop, not supervised services: a task
+        // failure must not wait on a signal listener to drain.
+        let signal_received = shutdown_signal();
+        tokio::pin!(signal_received);
 
         // --- Service Initialization ---
+        let mut roles = Roles::new();
 
         // Create the channel that connects the BlockIngestor to the BlockProcessor.
         let (raw_blocks_tx, raw_blocks_rx) =
@@ -252,17 +368,20 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         if self.config.server.api_key.is_some() {
             tracing::info!("Starting HTTP server...");
             let server_config_clone = Arc::clone(&self.config);
-            let http_cancellation_token = self.cancellation_token.clone();
             let server_repo_clone = Arc::clone(&self.state);
             let monitor_validator_clone = Arc::clone(&self.monitor_validator);
             let app_metrics_clone = self.app_metrics.clone();
-            self.join_set.spawn(async move {
-                tokio::select! {
-                    _ = http_server::run_server_from_config(server_config_clone, server_repo_clone, app_metrics_clone, config_tx, monitor_validator_clone) => {},
-                    _ = http_cancellation_token.cancelled() => {
-                        tracing::info!("HTTP server received shutdown signal.");
-                    }
-                }
+            let http_shutdown = self.cancellation_token.clone().cancelled_owned();
+            spawn(&mut self.join_set, &mut roles, "HTTP server", async move {
+                http_server::run_server_from_config(
+                    server_config_clone,
+                    server_repo_clone,
+                    app_metrics_clone,
+                    config_tx,
+                    monitor_validator_clone,
+                    http_shutdown,
+                )
+                .await;
             });
         } else {
             tracing::warn!("HTTP server is disabled because no API key is configured.");
@@ -280,7 +399,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             raw_blocks_tx,
             self.cancellation_token.clone(),
         );
-        self.join_set.spawn(async move {
+        spawn(&mut self.join_set, &mut roles, "block ingestor", async move {
             block_ingestor.run().await;
         });
 
@@ -294,19 +413,19 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             correlated_blocks_tx,
             self.cancellation_token.clone(),
         );
-        self.join_set.spawn(async move {
+        spawn(&mut self.join_set, &mut roles, "block processor", async move {
             block_processor.run().await;
         });
 
         // Spawn the FilteringEngine service.
         let filtering_engine_clone = Arc::clone(&self.filtering);
-        self.join_set.spawn(async move {
+        spawn(&mut self.join_set, &mut roles, "filtering engine", async move {
             filtering_engine_clone.run(correlated_blocks_rx, monitor_matches_tx).await;
         });
 
         // Spawn the AlertManager's main processing loop.
         let alert_manager_clone = Arc::clone(&self.alert_manager);
-        self.join_set.spawn(async move {
+        spawn(&mut self.join_set, &mut roles, "alert manager", async move {
             while let Some(matches) = monitor_matches_rx.recv().await {
                 if let Err(e) = alert_manager_clone.process_matches_batch(&matches).await {
                     tracing::error!("Failed to process monitor matches batch: {}", e);
@@ -317,8 +436,11 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         // Spawn the AlertManager's background aggregation dispatcher.
         let dispatcher_alert_manager = Arc::clone(&self.alert_manager);
         let aggregation_check_interval = self.config.aggregation_check_interval_secs;
-        self.join_set.spawn(async move {
-            dispatcher_alert_manager.run_aggregation_dispatcher(aggregation_check_interval).await;
+        let dispatcher_token = self.cancellation_token.clone();
+        spawn(&mut self.join_set, &mut roles, "aggregation dispatcher", async move {
+            dispatcher_alert_manager
+                .run_aggregation_dispatcher(aggregation_check_interval, dispatcher_token)
+                .await;
         });
 
         // Spawn the OutboxProcessor service
@@ -331,7 +453,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         let op_clone = outbox_processor.clone();
         let op_token = self.cancellation_token.clone();
 
-        self.join_set.spawn(async move {
+        spawn(&mut self.join_set, &mut roles, "outbox processor", async move {
             op_clone.run(op_token).await;
         });
 
@@ -341,21 +463,26 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
 
         loop {
             tokio::select! {
-                maybe_result = self.join_set.join_next() => {
-                    match maybe_result {
-                        Some(Ok(_)) => {
-                            // Task completed successfully, continue monitoring.
-                        }
-                        Some(Err(e)) => {
-                            tracing::error!("A critical task failed: {:?}. Initiating shutdown.", e);
+                joined = self.join_set.join_next_with_id() => match joined {
+                    Some(Ok((id, ()))) => {
+                        // Services return only once cancelled; an un-cancelled return is a death.
+                        if !self.cancellation_token.is_cancelled() {
+                            tracing::error!(
+                                role = role(&roles, id),
+                                "A supervised task returned before cancellation. Initiating shutdown."
+                            );
                             self.cancellation_token.cancel();
                         }
-                        None => {
-                            // All tasks have completed.
-                            break;
-                        }
+                        break;
                     }
-                }
+                    Some(Err(e)) => {
+                        let (role, message) = panic_details(&roles, e);
+                        tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
+                        self.cancellation_token.cancel();
+                        break;
+                    }
+                    None => break,
+                },
                 _ = self.cancellation_token.cancelled() => {
                     // Cancellation requested externally, break the loop.
                     break;
@@ -373,21 +500,34 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
                         }
                     }
                 }
+                sig = &mut signal_received => {
+                    tracing::info!("{sig} received, initiating graceful shutdown.");
+                    self.cancellation_token.cancel();
+                    break;
+                }
             }
         }
 
-        // In-flight API writes during cleanup must see a dead receiver, so the lost reload is logged.
+        // In-flight API writes during shutdown must see a dead receiver, so the lost reload is logged.
         drop(config_rx);
 
         // --- Graceful Shutdown ---
 
-        // Ensure all spawned tasks are properly awaited before cleanup.
-        self.join_set.shutdown().await;
-        tracing::info!("All supervised tasks have completed.");
+        let shutdown = Shutdown::start(self.config.shutdown_timeout);
 
-        // Perform final cleanup of resources, with a timeout.
-        tracing::info!("Starting graceful resource cleanup...");
-        let shutdown_timeout = self.config.shutdown_timeout;
+        // Stragglers are aborted at the drain deadline to keep cleanup's reserve. Aborting the
+        // HTTP server closes its listener; its in-flight handlers run until exit.
+        let drain = shutdown.drain(&mut self.join_set, &roles).await;
+        if drain.stragglers.is_empty() {
+            tracing::info!(failures = drain.failures, "All supervised tasks have completed.");
+        } else {
+            tracing::warn!(
+                stragglers = ?drain.stragglers,
+                elapsed_ms = shutdown.elapsed_ms(),
+                budget_ms = shutdown.budget_ms(),
+                "Supervised tasks exceeded the drain deadline; aborting them. Detached work they spawned — in-flight HTTP requests — runs until exit."
+            );
+        }
 
         let cleanup_logic = async {
             // Shutdown the alert manager to flush any pending notifications.
@@ -422,12 +562,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             }
         };
 
-        if tokio::time::timeout(shutdown_timeout, cleanup_logic).await.is_err() {
-            tracing::warn!(
-                "Cleanup did not complete within the timeout of {:?}. Continuing shutdown.",
-                shutdown_timeout
-            );
-        } else {
+        if shutdown.cleanup(cleanup_logic).await.is_some() {
             tracing::info!("Cleanup completed successfully.");
         }
 
@@ -445,5 +580,151 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     /// Updates the monitors managed by the `MonitorManager`
     pub fn update_monitors(&self, monitors: Vec<Monitor>) {
         self.monitor_manager.update(monitors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use tokio::{
+        sync::oneshot,
+        task::JoinSet,
+        time::{Duration, Instant},
+    };
+
+    use super::*;
+
+    const BUDGET: Duration = Duration::from_secs(10);
+
+    /// A join set holding one named task, as `run` spawns them.
+    fn named(
+        role: &'static str,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> (JoinSet<()>, Roles) {
+        let mut tasks = JoinSet::new();
+        let mut roles = Roles::new();
+        spawn(&mut tasks, &mut roles, role, task);
+        (tasks, roles)
+    }
+
+    /// Cleanup observes task completion: tasks are joined, never aborted, while budget remains.
+    #[tokio::test(start_paused = true)]
+    async fn drain_joins_tasks_then_cleanup_runs_on_the_remaining_budget() {
+        let shutdown = Shutdown::start(BUDGET);
+        let (done_tx, done_rx) = oneshot::channel();
+        let (mut tasks, roles) = named("block processor", async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            done_tx.send(()).unwrap();
+        });
+
+        assert!(shutdown.drain(&mut tasks, &roles).await.stragglers.is_empty());
+        let cleanup = async { done_rx.await.expect("task finished before cleanup started") };
+        assert_eq!(shutdown.cleanup(cleanup).await, Some(()));
+        assert!(Instant::now() < shutdown.deadline);
+    }
+
+    /// Stragglers are aborted at the drain deadline — not the shutdown deadline — and named, and
+    /// cleanup still runs on the reserve.
+    #[tokio::test(start_paused = true)]
+    async fn drain_aborts_stragglers_at_the_drain_deadline_and_leaves_the_cleanup_reserve() {
+        let shutdown = Shutdown::start(BUDGET);
+        let (mut tasks, roles) = named("block ingestor", pending());
+        let mut cleanup_polled = false;
+
+        let drain = shutdown.drain(&mut tasks, &roles).await;
+        assert_eq!(drain.stragglers, ["block ingestor"]);
+        assert!(tasks.is_empty());
+        assert_eq!(Instant::now(), shutdown.drain_by);
+        assert_eq!(
+            shutdown
+                .cleanup(async {
+                    cleanup_polled = true;
+                })
+                .await,
+            Some(())
+        );
+        assert!(cleanup_polled);
+    }
+
+    /// Cleanup gets what is left of the budget, not a fresh one.
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_is_cut_at_the_shutdown_deadline() {
+        let shutdown = Shutdown::start(BUDGET);
+        let (mut tasks, roles) = named("block processor", async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        shutdown.drain(&mut tasks, &roles).await;
+
+        let cleanup = async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        };
+        assert_eq!(shutdown.cleanup(cleanup).await, None);
+        assert_eq!(Instant::now(), shutdown.deadline);
+    }
+
+    /// A budget with no reserve leaves cleanup skipped unpollled (tokio polls the future before
+    /// its delay, hence the explicit deadline check).
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_is_skipped_unpolled_when_the_budget_is_exhausted() {
+        let shutdown = Shutdown::start(Duration::ZERO);
+        let mut cleanup_polled = false;
+
+        assert_eq!(
+            shutdown
+                .cleanup(async {
+                    cleanup_polled = true;
+                })
+                .await,
+            None
+        );
+        assert!(!cleanup_polled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_reports_panics_apart_from_stragglers() {
+        let shutdown = Shutdown::start(BUDGET);
+        let mut tasks = JoinSet::new();
+        let mut roles = Roles::new();
+        spawn(&mut tasks, &mut roles, "block ingestor", async { panic!("ingestor exploded") });
+        spawn(&mut tasks, &mut roles, "block processor", pending());
+
+        let drain = shutdown.drain(&mut tasks, &roles).await;
+        assert_eq!(drain.stragglers, ["block processor"]);
+        assert_eq!(drain.failures, 1);
+    }
+
+    #[test]
+    fn drain_gets_three_quarters_of_the_budget() {
+        let shutdown = Shutdown::start(Duration::from_secs(10));
+        assert_eq!(shutdown.drain_by - shutdown.start, Duration::from_millis(7500));
+        assert_eq!(shutdown.deadline - shutdown.drain_by, Duration::from_millis(2500));
+    }
+
+    #[tokio::test]
+    async fn panic_details_renders_every_payload_shape() {
+        let mut tasks = JoinSet::new();
+        let mut roles = Roles::new();
+        spawn(&mut tasks, &mut roles, "literal", async { panic!("ingestor exploded") });
+        spawn(&mut tasks, &mut roles, "formatted", async {
+            // A captured local keeps the payload `String`; a literal would const-fold to `&str`.
+            let n = 7;
+            panic!("block {n} missing");
+        });
+        spawn(&mut tasks, &mut roles, "foreign", async { std::panic::panic_any(42usize) });
+
+        let mut rendered = Vec::new();
+        while let Some(joined) = tasks.join_next_with_id().await {
+            rendered.push(panic_details(&roles, joined.expect_err("task panicked")));
+        }
+        rendered.sort();
+        assert_eq!(
+            rendered,
+            [
+                ("foreign", "non-string panic payload".to_string()),
+                ("formatted", "block 7 missing".to_string()),
+                ("literal", "ingestor exploded".to_string()),
+            ]
+        );
     }
 }

@@ -15,7 +15,6 @@ use super::{
 };
 use crate::models::NetworkId;
 
-/// Provides the default value for shutdown_timeout_secs.
 fn default_shutdown_timeout() -> Duration {
     Duration::from_secs(30)
 }
@@ -120,7 +119,9 @@ pub struct AppConfig {
     /// table in `docs/src/user_guide/app_yaml.md`.
     pub confirmation_blocks: u64,
 
-    /// The maximum time in seconds to wait for graceful shutdown.
+    /// Bounds waiting for the whole graceful shutdown, in seconds: in-flight API requests and
+    /// supervised tasks get at most three quarters; the rest is reserved for flushing state
+    /// (alert manager, outbox queue, WAL checkpoint).
     #[serde(
         deserialize_with = "deserialize_duration_from_seconds",
         serialize_with = "serialize_duration_to_seconds",
@@ -424,5 +425,20 @@ server:
 
         let err = AppConfig::new(Some(temp_dir.path().to_str().unwrap())).unwrap_err().to_string();
         assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_shipped_seed_shutdown_key_is_read() {
+        let seed =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../configs/app.yaml"))
+                .expect("shipped seed");
+        let line = seed.lines().find(|l| l.starts_with("shutdown_timeout:")).expect("seed sets it");
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("app.yaml"), seed.replace(line, "shutdown_timeout: 60"))
+            .expect("bumped seed");
+
+        let config = AppConfig::new(Some(dir.path().to_str().unwrap())).expect("bumped seed loads");
+
+        assert_eq!(config.shutdown_timeout, Duration::from_secs(60));
     }
 }

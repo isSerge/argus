@@ -115,7 +115,9 @@ async fn test_aggregation_policy_dispatches_summary_after_window() {
     // 5. Start Aggregation Dispatcher (Internal AlertManager timer)
     let dispatcher_alert_manager = Arc::new(alert_manager);
     tokio::spawn(async move {
-        dispatcher_alert_manager.run_aggregation_dispatcher(Duration::from_millis(100)).await;
+        dispatcher_alert_manager
+            .run_aggregation_dispatcher(Duration::from_millis(100), CancellationToken::new())
+            .await;
     });
 
     // 6. Wait
@@ -389,7 +391,9 @@ async fn test_aggregation_state_persistence_on_restart() {
     // Run the dispatcher on the new instance
     let dispatcher_alert_manager = Arc::new(alert_manager2);
     tokio::spawn(async move {
-        dispatcher_alert_manager.run_aggregation_dispatcher(Duration::from_millis(100)).await;
+        dispatcher_alert_manager
+            .run_aggregation_dispatcher(Duration::from_millis(100), CancellationToken::new())
+            .await;
     });
 
     sleep(Duration::from_secs(aggregation_window_secs + 1)).await;

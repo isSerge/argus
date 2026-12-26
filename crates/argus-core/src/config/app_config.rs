@@ -426,4 +426,19 @@ server:
         let err = AppConfig::new(Some(temp_dir.path().to_str().unwrap())).unwrap_err().to_string();
         assert!(err.contains("health_staleness_threshold_secs"), "unexpected error: {err}");
     }
+
+    #[test]
+    fn test_shipped_seed_shutdown_key_is_read() {
+        let seed =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../configs/app.yaml"))
+                .expect("shipped seed");
+        let line = seed.lines().find(|l| l.starts_with("shutdown_timeout:")).expect("seed sets it");
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("app.yaml"), seed.replace(line, "shutdown_timeout: 60"))
+            .expect("bumped seed");
+
+        let config = AppConfig::new(Some(dir.path().to_str().unwrap())).expect("bumped seed loads");
+
+        assert_eq!(config.shutdown_timeout, Duration::from_secs(60));
+    }
 }

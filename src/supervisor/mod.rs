@@ -693,4 +693,38 @@ mod tests {
         assert_eq!(drain.stragglers, ["block processor"]);
         assert_eq!(drain.failures, 1);
     }
+
+    #[test]
+    fn drain_gets_three_quarters_of_the_budget() {
+        let shutdown = Shutdown::start(Duration::from_secs(10));
+        assert_eq!(shutdown.drain_by - shutdown.start, Duration::from_millis(7500));
+        assert_eq!(shutdown.deadline - shutdown.drain_by, Duration::from_millis(2500));
+    }
+
+    #[tokio::test]
+    async fn panic_details_renders_every_payload_shape() {
+        let mut tasks = JoinSet::new();
+        let mut roles = Roles::new();
+        spawn(&mut tasks, &mut roles, "literal", async { panic!("ingestor exploded") });
+        spawn(&mut tasks, &mut roles, "formatted", async {
+            // A captured local keeps the payload `String`; a literal would const-fold to `&str`.
+            let n = 7;
+            panic!("block {n} missing");
+        });
+        spawn(&mut tasks, &mut roles, "foreign", async { std::panic::panic_any(42usize) });
+
+        let mut rendered = Vec::new();
+        while let Some(joined) = tasks.join_next_with_id().await {
+            rendered.push(panic_details(&roles, joined.expect_err("task panicked")));
+        }
+        rendered.sort();
+        assert_eq!(
+            rendered,
+            [
+                ("foreign", "non-string panic payload".to_string()),
+                ("formatted", "block 7 missing".to_string()),
+                ("literal", "ingestor exploded".to_string()),
+            ]
+        );
+    }
 }

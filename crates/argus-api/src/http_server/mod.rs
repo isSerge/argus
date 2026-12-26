@@ -167,6 +167,8 @@ pub async fn run_server_from_config(
         })
         .await
         .expect("Server failed");
+
+    tracing::info!("HTTP server stopped; in-flight requests drained.");
 }
 
 #[cfg(test)]

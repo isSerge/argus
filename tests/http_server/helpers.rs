@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use argus::context::AppMetrics;
 use argus_api::http_server;
@@ -14,7 +14,8 @@ use argus_core::{
 use argus_monitor::test_utils::create_monitor_validator;
 use argus_store::SqliteStateRepository;
 use reqwest::Client;
-use tokio::{sync::watch, task};
+use tokio::{io::AsyncReadExt, net::TcpStream, sync::watch, task};
+use tokio_util::sync::CancellationToken;
 
 pub async fn create_test_repo() -> Arc<SqliteStateRepository> {
     let repo = SqliteStateRepository::new("sqlite::memory:")
@@ -42,6 +43,7 @@ pub fn create_test_server_config(address: &str) -> Arc<AppConfig> {
 pub struct TestServer {
     pub address: SocketAddr,
     pub server_handle: task::JoinHandle<()>,
+    pub shutdown: CancellationToken,
     pub client: Client,
     /// Clone of the metrics the server holds, for simulating ingestor states.
     pub app_metrics: AppMetrics,
@@ -70,6 +72,7 @@ impl TestServer {
 
         let metrics = AppMetrics::default();
         let (config_tx, config_rx) = watch::channel(());
+        let shutdown = CancellationToken::new();
 
         // Create a basic MonitorValidator for tests
         let actions = repo.get_actions(&config.network_id).await.unwrap_or_default();
@@ -78,6 +81,7 @@ impl TestServer {
         // Clones are kept on TestServer so tests can drive ingestor state.
         let server_config = config.clone();
         let server_metrics = metrics.clone();
+        let server_shutdown = shutdown.clone();
         let server_handle = task::spawn(async move {
             http_server::run_server_from_config(
                 server_config,
@@ -85,6 +89,7 @@ impl TestServer {
                 server_metrics,
                 config_tx,
                 monitor_validator,
+                server_shutdown.cancelled_owned(),
             )
             .await;
         });
@@ -95,6 +100,7 @@ impl TestServer {
         Self {
             address: addr,
             server_handle,
+            shutdown,
             client: Client::new(),
             app_metrics: metrics,
             config,
@@ -285,4 +291,58 @@ impl TestServer {
     pub fn cleanup(self) {
         self.server_handle.abort();
     }
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connects to `address` within a deadline, retrying while the server is still starting.
+pub async fn connect(address: SocketAddr) -> TcpStream {
+    tokio::time::timeout(CONNECT_TIMEOUT, async {
+        loop {
+            if let Ok(stream) = TcpStream::connect(address).await {
+                break stream;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("HTTP server must come up")
+}
+
+/// Waits until `address` refuses connections, i.e. the listener has closed.
+pub async fn wait_until_refusing(address: SocketAddr) {
+    tokio::time::timeout(CONNECT_TIMEOUT, async {
+        while TcpStream::connect(address).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("listener must close");
+}
+
+/// Reads one HTTP/1.1 head (up to the blank line) from a raw socket.
+pub async fn read_head(socket: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        socket.read_exact(&mut byte).await.expect("read head");
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).expect("utf-8")
+}
+
+/// Reads one HTTP/1.1 response — head plus the `content-length` body — from a raw socket.
+pub async fn read_response(socket: &mut TcpStream) -> String {
+    let head = read_head(socket).await;
+    let content_length: usize = head
+        .to_ascii_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .expect("content-length")
+        .trim()
+        .parse()
+        .expect("length");
+    let mut body = vec![0u8; content_length];
+    socket.read_exact(&mut body).await.expect("read body");
+    format!("{head}{}", String::from_utf8_lossy(&body))
 }

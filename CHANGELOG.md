@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `[profile.release]` now enables LTO, symbol stripping, and `codegen-units = 1`, producing smaller, faster release binaries.
 - Rust toolchain pinned to `1.99.0` via `rust-toolchain.toml` (with `rustfmt` and `clippy` components), aligned across CI and the Dockerfile.
-- Monitor write endpoints return `2xx` for a persisted change instead of `500` when the supervisor has stopped; monitor and action writes log the lost reload (`warn`), including in-flight writes during supervisor cleanup.
+- Monitor write endpoints return `2xx` for a persisted change instead of `500` when the supervisor has stopped; monitor and action writes log the lost reload (`warn`), including writes that finish while the supervisor is shutting down.
 
 ### Fixed
 
@@ -27,5 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed public fallback `rpc_urls` from example configs (#265).
 - Aggregated alerts whose outbox enqueue fails are restored to their windows and retried on the next dispatcher tick, instead of being persisted empty and lost (#275).
 - Decoded log and call parameters share one JSON converter; `log.params.*` integers are now always decimal strings (previously values up to `i64::MAX` were JSON numbers), matching `decoded_call.params.*` and the documented template contract.
+- In-flight HTTP requests are drained and supervised tasks joined within `shutdown_timeout` on `SIGTERM`/`SIGINT` or a task failure, instead of being cut (#256). `shutdown_timeout` now bounds the whole shutdown — drain plus cleanup — and the drain may use up to three quarters of it.
 
 [Unreleased]: https://github.com/isSerge/argus/commits/main

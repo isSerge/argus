@@ -61,7 +61,7 @@ server:
 | `expected_block_time_ms` | Optional expected block time of the target chain in milliseconds (e.g. Ethereum `12000`, BSC `450`, Polygon/Base `2000`, Arbitrum `1000`). When set, live polling tracks the chain: once caught up, Argus polls at ~this interval (clamped to [250ms, `polling_interval_ms`]) so alert latency stays ~one block on fast chains. | unset |
 | `confirmation_blocks` | Number of blocks to wait before processing a block, to protect against reorgs. Higher is safer but adds latency. **This field is required** — pick a value appropriate for your chain (see [table below](#confirmation-depth-per-chain)). | (none) |
 | `notification_channel_capacity` | The capacity of the internal channel for sending notifications. | `1024` |
-| `shutdown_timeout` | The maximum time in seconds to wait for a graceful shutdown. | `30` |
+| `shutdown_timeout` | Maximum seconds for a graceful shutdown: draining in-flight requests and tasks, then flushing state. Keep it below the orchestrator's kill timer. | `30` |
 | `aggregation_check_interval_secs` | The interval in seconds to check for aggregated matches for action with policies. | `5` |
 
 ### Confirmation Depth Per Chain

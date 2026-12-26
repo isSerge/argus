@@ -3,6 +3,8 @@ services:
     image: ghcr.io/isserge/argus-rs:latest
     container_name: argus_app
     restart: unless-stopped
+    # Must exceed `shutdown_timeout` (30s by default) so the drain and cleanup finish before SIGKILL.
+    stop_grace_period: 35s
 
     # The command to run inside the container.
     # It points to the config directory mounted via the volumes section.

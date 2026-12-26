@@ -661,3 +661,168 @@ mod tests {
         assert!(!cleanup_polled);
     }
 }
+
+#[cfg(test)]
+mod run_tests {
+    use std::{
+        collections::HashMap,
+        net::SocketAddr,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    use argus_abi::AbiService;
+    use argus_core::{
+        config::{AppConfig, RhaiConfig, ServerConfig},
+        models::{NetworkId, action::ActionConfig},
+        providers::traits::{DataSourceError, MockDataSource},
+    };
+    use argus_engine::filtering::RhaiFilteringEngine;
+    use argus_monitor::test_utils::create_monitor_validator;
+    use argus_rhai::RhaiCompiler;
+    use argus_store::SqliteStateRepository;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    use super::*;
+
+    const MONITOR_BODY: &str = r#"{"name":"Shutdown Monitor","network":"testnet","address":null,"abi_name":null,"filter_script":"true","actions":[]}"#;
+
+    /// Reads one HTTP head (up to the blank line) and returns its status line.
+    async fn read_status_line(stream: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).await.expect("read head");
+            head.push(byte[0]);
+        }
+        String::from_utf8(head).expect("utf-8").lines().next().expect("status line").to_string()
+    }
+
+    /// Connects to `address` within a deadline, retrying while the server is still starting.
+    async fn connect(address: SocketAddr) -> TcpStream {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(stream) = TcpStream::connect(address).await {
+                    break stream;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("HTTP server must come up")
+    }
+
+    #[tokio::test]
+    async fn run_answers_in_flight_writes_before_returning() {
+        let repo = SqliteStateRepository::new("sqlite::memory:").await.expect("repo");
+        repo.run_migrations().await.expect("migrations");
+        let repo = Arc::new(repo);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let config = AppConfig {
+            server: ServerConfig {
+                listen_address: address.to_string(),
+                api_key: Some("test-key".to_string()),
+                ..Default::default()
+            },
+            polling_interval_ms: Duration::from_millis(50),
+            // `AppConfig`'s derived `Default` carries zeros that `run` cannot start with
+            // (`mpsc::channel(0)` and `tokio::time::interval(ZERO)` panic, and a zero
+            // shutdown budget aborts the drain).
+            block_chunk_size: 100,
+            notification_channel_capacity: 1024,
+            aggregation_check_interval_secs: Duration::from_secs(5),
+            shutdown_timeout: Duration::from_secs(30),
+            ..Default::default()
+        };
+
+        // The ingestor polls the chain head on that interval; the first poll after `fail` is set
+        // panics, which the supervisor treats as a critical task failure.
+        let fail = Arc::new(AtomicBool::new(false));
+        let mut data_source = MockDataSource::new();
+        {
+            let fail = Arc::clone(&fail);
+            data_source.expect_get_current_block_number().returning(move || {
+                assert!(!fail.swap(false, Ordering::SeqCst), "simulated task failure");
+                Err(DataSourceError::BlockNotFound(0))
+            });
+        }
+
+        let actions: Arc<HashMap<String, ActionConfig>> = Arc::new(HashMap::new());
+        let http_base_config = config.http_base_config.clone();
+        let abi_service = Arc::new(AbiService::new());
+        let rhai_config = RhaiConfig::default();
+        let monitor_manager = Arc::new(MonitorManager::new(
+            Vec::new(),
+            Arc::new(RhaiCompiler::new(rhai_config.clone())),
+            abi_service.clone(),
+        ));
+        let filtering: Arc<dyn FilteringEngine> =
+            Arc::new(RhaiFilteringEngine::new(abi_service, rhai_config, monitor_manager.clone()));
+        let supervisor = Supervisor::new(
+            config,
+            Arc::clone(&repo),
+            AppMetrics::default(),
+            Box::new(data_source),
+            filtering,
+            Arc::new(
+                AlertManager::new(Arc::clone(&repo), Arc::clone(&actions))
+                    .await
+                    .expect("alert manager"),
+            ),
+            monitor_manager,
+            Arc::new(create_monitor_validator(&[], None).await),
+            Arc::new(ActionDispatcher::new(actions, http_base_config).await.expect("dispatcher")),
+        );
+        let mut run = tokio::spawn(supervisor.run());
+
+        // Hyper answers `100 Continue` only once the handler starts reading the body, so seeing it
+        // means the request is in flight; the withheld body keeps the handler parked.
+        let mut stream = connect(address).await;
+        let request_head = format!(
+            "POST /monitors HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer test-key\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+            MONITOR_BODY.len()
+        );
+        stream.write_all(request_head.as_bytes()).await.expect("send request head");
+        assert_eq!(read_status_line(&mut stream).await, "HTTP/1.1 100 Continue");
+
+        fail.store(true, Ordering::SeqCst);
+
+        // Shutdown starts: the listener closes while the request is still parked…
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while TcpStream::connect(address).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("listener must close once shutdown starts");
+        // …and `run` keeps draining instead of returning.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut run).await.is_err(),
+            "run must wait for the in-flight request"
+        );
+
+        // Releasing the body lets the handler run: the write is persisted and answered.
+        stream.write_all(MONITOR_BODY.as_bytes()).await.expect("send body");
+        assert_eq!(read_status_line(&mut stream).await, "HTTP/1.1 201 Created");
+
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("run must return once drained")
+            .expect("run task panicked")
+            .expect("run must succeed");
+        let monitors = repo.get_monitors(&NetworkId::default()).await.expect("monitors");
+        assert_eq!(
+            monitors.iter().map(|monitor| monitor.name.as_str()).collect::<Vec<_>>(),
+            ["Shutdown Monitor"]
+        );
+    }
+}

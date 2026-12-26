@@ -10,6 +10,7 @@ use tokio::{
 use crate::helpers::*;
 
 const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+const IDLE_EXIT: Duration = Duration::from_secs(1);
 
 #[tokio::test]
 async fn in_flight_request_completes_after_shutdown_signal() {
@@ -65,14 +66,38 @@ async fn idle_keep_alive_connection_does_not_block_shutdown() {
     server.shutdown.cancel();
 
     let mut leftover = Vec::new();
-    tokio::time::timeout(EXIT_TIMEOUT, socket.read_to_end(&mut leftover))
+    tokio::time::timeout(IDLE_EXIT, socket.read_to_end(&mut leftover))
         .await
         .expect("server must close the idle connection")
         .expect("read to end");
     assert!(leftover.is_empty(), "no further bytes expected: {leftover:?}");
 
-    tokio::time::timeout(EXIT_TIMEOUT, server.server_handle)
+    tokio::time::timeout(IDLE_EXIT, server.server_handle)
         .await
         .expect("server must exit with an idle keep-alive connection")
+        .expect("server task panicked");
+}
+
+#[tokio::test]
+async fn partial_headers_do_not_hold_the_drain() {
+    let server = TestServer::new(create_test_repo().await).await;
+    let mut socket = connect(server.address).await;
+    socket.write_all(b"GET /heal").await.expect("send partial headers");
+
+    server.shutdown.cancel();
+
+    let mut leftover = Vec::new();
+    let closed = tokio::time::timeout(IDLE_EXIT, socket.read_to_end(&mut leftover))
+        .await
+        .expect("server must close the partial-header connection");
+    // Unread bytes in the socket make the close a reset rather than a FIN.
+    match closed {
+        Ok(_) => assert!(leftover.is_empty(), "no further bytes expected: {leftover:?}"),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}"),
+    }
+
+    tokio::time::timeout(IDLE_EXIT, server.server_handle)
+        .await
+        .expect("server must exit without waiting for the peer")
         .expect("server task panicked");
 }

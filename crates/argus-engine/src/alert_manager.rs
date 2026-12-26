@@ -1185,6 +1185,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_aggregation_dispatcher_stops_on_cancellation() {
+        let mut kv_mock = MockKeyValueStore::new();
+        setup_default_kv_mock(&mut kv_mock);
+        let outbox = Arc::new(ParkedOutbox::default());
+        let alert_manager = aggregation_manager(3600, kv_mock, outbox).await;
+        let cancellation_token = CancellationToken::new();
+        let dispatcher = {
+            let manager = Arc::clone(&alert_manager);
+            let token = cancellation_token.clone();
+            tokio::spawn(async move {
+                manager.run_aggregation_dispatcher(Duration::from_secs(3600), token).await
+            })
+        };
+
+        cancellation_token.cancel();
+
+        tokio::time::timeout(Duration::from_secs(1), dispatcher)
+            .await
+            .expect("dispatcher must stop on cancellation")
+            .expect("dispatcher task panicked");
+    }
+
+    #[tokio::test]
     async fn test_arrival_during_failed_enqueue_keeps_overdue_window() {
         let overdue_start = Utc::now() - chrono::Duration::hours(2);
         let mut kv_mock = kv_with_window(

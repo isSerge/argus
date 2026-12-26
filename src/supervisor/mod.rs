@@ -241,8 +241,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     ///
     /// This method is the main entry point for the application's runtime. It
     /// performs the following steps:
-    /// 1. Spawns a signal handler to listen for `SIGINT` (Ctrl+C) and
-    ///    `SIGTERM`.
+    /// 1. Listens for `SIGINT` (Ctrl+C) and `SIGTERM` alongside task health.
     /// 2. Spawns the `FilteringEngine` as a long-running background task.
     /// 3. Enters the main `select!` loop, which concurrently:
     ///    - Listens for the shutdown signal.
@@ -252,30 +251,26 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     /// 4. Upon shutdown, it joins all tasks and cleans up resources within one
     ///    `shutdown_timeout` budget.
     pub async fn run(mut self) -> Result<(), SupervisorError> {
-        // Clone the token for the signal handler task.
-        let cancellation_token = self.cancellation_token.clone();
-
-        // Spawn a task to listen for shutdown signals.
-        self.join_set.spawn(async move {
-            let ctrl_c = signal::ctrl_c();
-            #[cfg(unix)]
-            let terminate = async {
-                signal::unix::signal(signal::unix::SignalKind::terminate())
-                    .expect("Failed to register SIGTERM handler")
-                    .recv()
-                    .await;
-            };
-            #[cfg(not(unix))]
-            let terminate = std::future::pending::<()>();
-
-            tokio::select! {
-                _ = ctrl_c => tracing::info!("SIGINT (Ctrl+C) received, initiating graceful shutdown."),
-                _ = terminate => tracing::info!("SIGTERM received, initiating graceful shutdown."),
+        // Process signals are inputs to the supervision loop, not supervised services: a task
+        // failure must not wait on a signal listener to drain.
+        #[cfg(unix)]
+        let signal_received = async {
+            let interrupt = signal::unix::signal(signal::unix::SignalKind::interrupt());
+            let terminate = signal::unix::signal(signal::unix::SignalKind::terminate());
+            match (interrupt, terminate) {
+                (Ok(mut interrupt), Ok(mut terminate)) => tokio::select! {
+                    _ = interrupt.recv() => "SIGINT (Ctrl+C)",
+                    _ = terminate.recv() => "SIGTERM",
+                },
+                (Err(e), _) | (_, Err(e)) => panic!("Failed to register signal handler: {e}"),
             }
-
-            // Notify all other tasks to begin shutting down.
-            cancellation_token.cancel();
-        });
+        };
+        #[cfg(not(unix))]
+        let signal_received = async {
+            let _ = signal::ctrl_c().await;
+            "SIGINT (Ctrl+C)"
+        };
+        tokio::pin!(signal_received);
 
         // --- Service Initialization ---
 
@@ -424,6 +419,11 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
                             tracing::error!("Failed to reload monitors from database: {}", e);
                         }
                     }
+                }
+                sig = &mut signal_received => {
+                    tracing::info!("{sig} received, initiating graceful shutdown.");
+                    self.cancellation_token.cancel();
+                    break;
                 }
             }
         }

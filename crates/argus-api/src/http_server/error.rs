@@ -66,7 +66,7 @@ impl From<ActionValidationError> for ApiError {
 impl From<MonitorPersistenceValidationError> for ApiError {
     fn from(err: MonitorPersistenceValidationError) -> Self {
         match err {
-            MonitorPersistenceValidationError::BusinessLogic(e) => {
+            MonitorPersistenceValidationError::Validation(e) => {
                 ApiError::UnprocessableEntity(e.to_string())
             }
             MonitorPersistenceValidationError::Persistence(p) => ApiError::from(p),

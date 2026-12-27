@@ -1,5 +1,3 @@
-//! Validator for monitor persistence operations.
-
 use std::sync::Arc;
 
 use argus_core::{
@@ -10,93 +8,60 @@ use thiserror::Error;
 
 use crate::validator::{MonitorValidationError, MonitorValidator};
 
-/// An error that occurs during monitor persistence validation.
 #[derive(Debug, Error)]
 pub enum MonitorPersistenceValidationError {
-    /// An error from the monitor's business logic validation.
     #[error(transparent)]
-    BusinessLogic(#[from] MonitorValidationError),
+    Validation(#[from] MonitorValidationError),
 
-    /// An error from the persistence layer.
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
 
-    /// The monitor name already exists.
     #[error("Monitor with name '{0}' already exists.")]
     NameConflict(String),
 }
 
-/// A validator for monitor persistence operations.
+/// Network is checked before the name-uniqueness query; the remaining
+/// [`MonitorValidator`] rules run after.
 pub struct MonitorPersistenceValidator {
     repo: Arc<dyn AppRepository>,
     network_id: NetworkId,
-    business_logic_validator: Arc<MonitorValidator>,
+    monitor_validator: Arc<MonitorValidator>,
 }
 
 impl MonitorPersistenceValidator {
-    /// Creates a new `MonitorPersistenceValidator`.
     pub fn new(
         repo: Arc<dyn AppRepository>,
         network_id: &NetworkId,
-        business_logic_validator: Arc<MonitorValidator>,
+        monitor_validator: Arc<MonitorValidator>,
     ) -> Self {
-        Self { repo, network_id: network_id.clone(), business_logic_validator }
+        Self { repo, network_id: network_id.clone(), monitor_validator }
     }
 
-    /// Validates a `MonitorConfig` for creation via HTTP API.
     pub async fn validate_for_create(
         &self,
         monitor: &MonitorConfig,
     ) -> Result<(), MonitorPersistenceValidationError> {
-        // 1. Validate network matches
-        if monitor.network != self.network_id {
-            return Err(MonitorPersistenceValidationError::BusinessLogic(
-                MonitorValidationError::InvalidNetwork {
-                    monitor_name: monitor.name.clone(),
-                    expected_network: self.network_id.clone(),
-                    actual_network: monitor.network.clone(),
-                },
-            ));
-        }
+        self.monitor_validator.validate_network(monitor)?;
 
-        // 2. Check for name uniqueness within the network
         let existing_monitors = self.repo.get_monitors(&self.network_id).await?;
         if existing_monitors.iter().any(|m| m.name == monitor.name) {
             return Err(MonitorPersistenceValidationError::NameConflict(monitor.name.clone()));
         }
 
-        // 3. Perform business logic validation (scripts, ABIs, templates)
-        self.business_logic_validator.validate(monitor)?;
+        self.monitor_validator.validate(monitor)?;
 
         Ok(())
     }
 
-    /// Validates a `MonitorConfig` for update via HTTP API.
-    ///
-    /// Checks that no other monitor has the same name. The monitor being
-    /// updated is allowed to keep its own name.
-    ///
-    /// Note: Existence check is handled by the repository layer which returns
-    /// PersistenceError::NotFound if the monitor doesn't exist during the
-    /// actual update.
+    /// Existence is not checked here; `AppRepository::update_monitor` surfaces
+    /// `NotFound`.
     pub async fn validate_for_update(
         &self,
         monitor_id: &str,
         monitor: &MonitorConfig,
     ) -> Result<(), MonitorPersistenceValidationError> {
-        // 1. Validate network matches
-        if monitor.network != self.network_id {
-            return Err(MonitorPersistenceValidationError::BusinessLogic(
-                MonitorValidationError::InvalidNetwork {
-                    monitor_name: monitor.name.clone(),
-                    expected_network: self.network_id.clone(),
-                    actual_network: monitor.network.clone(),
-                },
-            ));
-        }
+        self.monitor_validator.validate_network(monitor)?;
 
-        // 2. Check for name uniqueness - if another monitor with this name exists,
-        // ensure it's the same monitor we're updating
         let existing_monitors = self.repo.get_monitors(&self.network_id).await?;
         if let Some(existing) = existing_monitors.iter().find(|m| m.name == monitor.name)
             && existing.id.to_string() != monitor_id
@@ -104,8 +69,7 @@ impl MonitorPersistenceValidator {
             return Err(MonitorPersistenceValidationError::NameConflict(monitor.name.clone()));
         }
 
-        // 3. Perform business logic validation (scripts, ABIs, templates)
-        self.business_logic_validator.validate(monitor)?;
+        self.monitor_validator.validate(monitor)?;
 
         Ok(())
     }
@@ -130,12 +94,12 @@ mod tests {
             .withf(move |network| network == &NetworkId::default())
             .returning(|_| Ok(vec![]));
 
-        let business_logic_validator = create_monitor_validator(&[], None).await;
+        let monitor_validator = create_monitor_validator(&[], None).await;
 
         let validator = MonitorPersistenceValidator::new(
             Arc::new(repo),
             &NetworkId::default(),
-            Arc::new(business_logic_validator),
+            Arc::new(monitor_validator),
         );
 
         let monitor = MonitorConfig {
@@ -158,26 +122,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn monitor_persistence_validator_validates_for_create_network_mismatch() {
-        let network_id: NetworkId = NetworkId::from("not-testnet"); // default monitor validator uses "testnet"
-        let network_id_clone = network_id.clone();
-        let mut repo = MockAppRepository::new();
-
-        repo.expect_get_monitors()
-            .withf(move |network| network == &network_id_clone)
-            .returning(|_| Ok(vec![]));
-
-        let business_logic_validator = create_monitor_validator(&[], None).await;
-
+    async fn monitor_persistence_validator_rejects_network_mismatch() {
+        // No repo expectations: an unexpected `get_monitors` call panics,
+        // pinning rejection before any query.
         let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &network_id,
-            Arc::new(business_logic_validator),
+            Arc::new(MockAppRepository::new()),
+            &NetworkId::default(),
+            Arc::new(create_monitor_validator(&[], None).await),
         );
-
         let monitor = MonitorConfig {
             name: "Test Monitor".into(),
-            network: network_id.clone(),
+            network: NetworkId::from("not-testnet"),
             address: Some(Address::default().to_checksum(None)),
             abi_name: Some("erc20".to_string()),
             filter_script: "true".to_string(),
@@ -185,14 +140,17 @@ mod tests {
             status: MonitorStatus::default(),
         };
 
-        let result = validator.validate_for_create(&monitor).await;
+        fn is_invalid_network(result: Result<(), MonitorPersistenceValidationError>) -> bool {
+            matches!(
+                result,
+                Err(MonitorPersistenceValidationError::Validation(
+                    MonitorValidationError::InvalidNetwork { .. }
+                ))
+            )
+        }
 
-        assert!(matches!(
-            result,
-            Err(MonitorPersistenceValidationError::BusinessLogic(
-                MonitorValidationError::InvalidNetwork { .. }
-            ))
-        ));
+        assert!(is_invalid_network(validator.validate_for_create(&monitor).await));
+        assert!(is_invalid_network(validator.validate_for_update("1", &monitor).await));
     }
 
     #[tokio::test]
@@ -208,12 +166,12 @@ mod tests {
             .withf(move |network| network == &NetworkId::default())
             .returning(move |_| Ok(vec![existing_monitor.clone()]));
 
-        let business_logic_validator = create_monitor_validator(&[], None).await;
+        let monitor_validator = create_monitor_validator(&[], None).await;
 
         let validator = MonitorPersistenceValidator::new(
             Arc::new(repo),
             &NetworkId::default(),
-            Arc::new(business_logic_validator),
+            Arc::new(monitor_validator),
         );
 
         let monitor = MonitorConfig {
@@ -245,11 +203,11 @@ mod tests {
             .withf(move |network| network == &NetworkId::default())
             .returning(move |_| Ok(vec![existing.clone()]));
 
-        let business_logic_validator = create_monitor_validator(&[], None).await;
+        let monitor_validator = create_monitor_validator(&[], None).await;
         let validator = MonitorPersistenceValidator::new(
             Arc::new(repo),
             &NetworkId::default(),
-            Arc::new(business_logic_validator),
+            Arc::new(monitor_validator),
         );
 
         let monitor_id = "1".to_string();
@@ -278,11 +236,11 @@ mod tests {
             .withf(move |network| network == &NetworkId::default())
             .returning(move |_| Ok(vec![existing.clone()]));
 
-        let business_logic_validator = create_monitor_validator(&[], None).await;
+        let monitor_validator = create_monitor_validator(&[], None).await;
         let validator = MonitorPersistenceValidator::new(
             Arc::new(repo),
             &NetworkId::default(),
-            Arc::new(business_logic_validator),
+            Arc::new(monitor_validator),
         );
 
         let monitor_id = "1".to_string();
@@ -313,11 +271,11 @@ mod tests {
             .withf(move |network| network == &NetworkId::default())
             .returning(move |_| Ok(vec![m1.clone(), m2.clone()]));
 
-        let business_logic_validator = create_monitor_validator(&[], None).await;
+        let monitor_validator = create_monitor_validator(&[], None).await;
         let validator = MonitorPersistenceValidator::new(
             Arc::new(repo),
             &NetworkId::default(),
-            Arc::new(business_logic_validator),
+            Arc::new(monitor_validator),
         );
 
         let monitor1_id = "1".to_string();
@@ -336,44 +294,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn monitor_persistence_validator_validate_for_update_network_mismatch() {
-        let mut repo = MockAppRepository::new();
-
-        // existing monitor present
-        let existing =
-            MonitorBuilder::new().id(1).name("monitor").network(&NetworkId::default()).build();
-        repo.expect_get_monitors()
-            .withf(move |network| network == &NetworkId::default())
-            .returning(move |_| Ok(vec![existing.clone()]));
-
-        let business_logic_validator = create_monitor_validator(&[], None).await;
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(business_logic_validator),
-        );
-
-        let monitor_id = "1".to_string();
-        let updated = MonitorConfig {
-            name: "monitor".into(),
-            network: NetworkId::from("mainnet"), // different network
-            address: None,
-            abi_name: None,
-            filter_script: "true".to_string(),
-            actions: vec![],
-            status: MonitorStatus::default(),
-        };
-
-        let result = validator.validate_for_update(&monitor_id, &updated).await;
-        assert!(matches!(
-            result,
-            Err(MonitorPersistenceValidationError::BusinessLogic(
-                MonitorValidationError::InvalidNetwork { .. }
-            ))
-        ));
-    }
-
-    #[tokio::test]
     async fn monitor_persistence_validator_validate_for_update_nonexistent_monitor() {
         let mut repo = MockAppRepository::new();
 
@@ -382,11 +302,11 @@ mod tests {
             .withf(move |network| network == &NetworkId::default())
             .returning(move |_| Ok(vec![]));
 
-        let business_logic_validator = create_monitor_validator(&[], None).await;
+        let monitor_validator = create_monitor_validator(&[], None).await;
         let validator = MonitorPersistenceValidator::new(
             Arc::new(repo),
             &NetworkId::default(),
-            Arc::new(business_logic_validator),
+            Arc::new(monitor_validator),
         );
 
         let monitor = MonitorConfig {

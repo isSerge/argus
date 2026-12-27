@@ -214,8 +214,10 @@ impl MonitorValidator {
         Ok(())
     }
 
-    /// Validates that the monitor is configured for the correct network.
-    fn validate_network(&self, monitor: &MonitorConfig) -> Result<(), MonitorValidationError> {
+    pub(crate) fn validate_network(
+        &self,
+        monitor: &MonitorConfig,
+    ) -> Result<(), MonitorValidationError> {
         if monitor.network != self.network_id {
             return Err(MonitorValidationError::InvalidNetwork {
                 monitor_name: monitor.name.clone(),

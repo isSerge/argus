@@ -38,12 +38,7 @@ impl MonitorPersistenceValidator {
         monitor: &MonitorConfig,
     ) -> Result<(), MonitorPersistenceValidationError> {
         self.monitor_validator.validate_network(monitor)?;
-
-        let existing_monitors = self.repo.get_monitors(self.monitor_validator.network_id()).await?;
-        if existing_monitors.iter().any(|m| m.name == monitor.name) {
-            return Err(MonitorPersistenceValidationError::NameConflict(monitor.name.clone()));
-        }
-
+        self.ensure_unique_name(&monitor.name, None).await?;
         self.monitor_validator.validate(monitor)?;
 
         Ok(())
@@ -57,16 +52,27 @@ impl MonitorPersistenceValidator {
         monitor: &MonitorConfig,
     ) -> Result<(), MonitorPersistenceValidationError> {
         self.monitor_validator.validate_network(monitor)?;
-
-        let existing_monitors = self.repo.get_monitors(self.monitor_validator.network_id()).await?;
-        if let Some(existing) = existing_monitors.iter().find(|m| m.name == monitor.name)
-            && existing.id.to_string() != monitor_id
-        {
-            return Err(MonitorPersistenceValidationError::NameConflict(monitor.name.clone()));
-        }
-
+        self.ensure_unique_name(&monitor.name, monitor_id.parse().ok()).await?;
         self.monitor_validator.validate(monitor)?;
 
+        Ok(())
+    }
+
+    /// Rejects `name` when any monitor other than `excluding_id` holds it.
+    async fn ensure_unique_name(
+        &self,
+        name: &str,
+        excluding_id: Option<i64>,
+    ) -> Result<(), MonitorPersistenceValidationError> {
+        let taken_by_other = self
+            .repo
+            .get_monitors(self.monitor_validator.network_id())
+            .await?
+            .iter()
+            .any(|m| m.name == name && Some(m.id) != excluding_id);
+        if taken_by_other {
+            return Err(MonitorPersistenceValidationError::NameConflict(name.to_string()));
+        }
         Ok(())
     }
 }

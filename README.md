@@ -311,4 +311,4 @@ argus-rs/
 
 ## Contributing
 
-Contributions are welcome! Please see our [Contributing Guide](CONTRIBUTING.md) for more details on how to get started, our development process, and coding standards.
+External pull requests are not accepted; please open an issue instead. To contribute code, see the [Contributing Guide](CONTRIBUTING.md) for how to get in touch first.

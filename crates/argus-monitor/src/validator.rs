@@ -1,5 +1,3 @@
-//! Module for loading and validating monitor configurations.
-
 use std::sync::Arc;
 
 use alloy::{

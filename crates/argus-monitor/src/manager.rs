@@ -1,6 +1,3 @@
-//! This module is responsible for classifying monitors, analyzing their
-//! scripts, and maintaining the overall state of the monitoring system.
-
 use std::{collections::HashMap, sync::Arc};
 
 use arc_swap::{ArcSwap, Guard};

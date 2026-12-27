@@ -624,13 +624,9 @@ impl AppRepository for SqliteStateRepository {
                     tracing::warn!(name, monitors = ?monitors, "ABI deletion blocked: ABI in use.");
                     PersistenceError::AbiInUse(monitors)
                 }
-                PersistenceError::ConstraintViolation { kind, source } => {
-                    tracing::error!(error = %source, operation = "delete abi", "Database operation failed.");
-                    PersistenceError::ConstraintViolation { kind, source }
-                }
-                other => {
-                    tracing::error!(error = %other, operation = "delete abi", "Database operation failed.");
-                    other
+                classified => {
+                    tracing::error!(error = %classified, operation = "delete abi", "Database operation failed.");
+                    classified
                 }
             }),
         }

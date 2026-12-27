@@ -7,7 +7,7 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 pub mod app_repository;
 pub mod key_value_store;
 
-use argus_core::persistence::error::PersistenceError;
+use argus_core::persistence::error::{ConstraintKind, PersistenceError};
 
 /// A concrete implementation of the AppRepository using SQLite.
 pub struct SqliteStateRepository {
@@ -32,7 +32,7 @@ impl SqliteStateRepository {
         tracing::info!(database_url, "Successfully connected to SQLite database.");
         Ok(Self { pool })
     }
-    
+
     /// Runs database migrations.
     #[tracing::instrument(skip(self), level = "info")]
     pub async fn run_migrations(&self) -> Result<(), PersistenceError> {
@@ -112,35 +112,23 @@ impl SqliteStateRepository {
 
 /// Constraint hits keep their kind and the driver error as source; everything else is `OperationFailed`.
 pub(crate) fn persistence_error(e: sqlx::Error) -> PersistenceError {
-    use argus_core::persistence::error::ConstraintKind;
-
-    match e.as_database_error().map(|db| db.kind()) {
-        Some(sqlx::error::ErrorKind::UniqueViolation) => PersistenceError::ConstraintViolation {
-            kind: ConstraintKind::Unique,
-            source: Box::new(e),
-        },
-        Some(sqlx::error::ErrorKind::ForeignKeyViolation) => {
-            PersistenceError::ConstraintViolation {
-                kind: ConstraintKind::ForeignKey,
-                source: Box::new(e),
-            }
-        }
-        Some(sqlx::error::ErrorKind::NotNullViolation) => PersistenceError::ConstraintViolation {
-            kind: ConstraintKind::NotNull,
-            source: Box::new(e),
-        },
-        Some(sqlx::error::ErrorKind::CheckViolation) => PersistenceError::ConstraintViolation {
-            kind: ConstraintKind::Check,
-            source: Box::new(e),
-        },
-        // `Other` is sqlx's only non-constraint kind and `ErrorKind` is `#[non_exhaustive]`;
-        // a missing database error is no constraint either.
-        _ => PersistenceError::OperationFailed(e.to_string()),
+    let kind = match e.as_database_error().map(|db| db.kind()) {
+        Some(sqlx::error::ErrorKind::UniqueViolation) => Some(ConstraintKind::Unique),
+        Some(sqlx::error::ErrorKind::ForeignKeyViolation) => Some(ConstraintKind::ForeignKey),
+        Some(sqlx::error::ErrorKind::NotNullViolation) => Some(ConstraintKind::NotNull),
+        Some(sqlx::error::ErrorKind::CheckViolation) => Some(ConstraintKind::Check),
+        // `ErrorKind` is `#[non_exhaustive]`; `Other` and a missing database error are no constraint.
+        _ => None,
+    };
+    match kind {
+        Some(kind) => PersistenceError::ConstraintViolation { kind, source: Box::new(e) },
+        None => PersistenceError::OperationFailed(e.to_string()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
     use std::time::Duration;
 
     use alloy::primitives::{Address, B256, TxHash};
@@ -841,16 +829,13 @@ mod tests {
             ),
             "expected ConstraintViolation {{ kind: Unique }}, got {result:?}"
         );
-        // thiserror's Display does not render `source`; walk the chain for the driver text.
+        // thiserror's Display does not render `source`; the driver error must stay reachable by type.
         let err = result.unwrap_err();
-        let err_chain = std::iter::successors(Some(&err as &dyn std::error::Error), |e| e.source())
-            .map(|e| e.to_string())
-            .collect::<Vec<_>>()
-            .join(": ");
-        assert!(
-            err_chain.contains("UNIQUE constraint failed"),
-            "expected sqlite driver text in error chain: {err_chain}"
-        );
+        let driver = err
+            .source()
+            .and_then(|s| s.downcast_ref::<sqlx::Error>())
+            .expect("sqlx error kept as source");
+        assert!(driver.to_string().contains("UNIQUE constraint failed"), "{driver}");
 
         // The batch rolled back with its transaction: even the first INSERT is gone.
         let monitors = repo.get_monitors(&network_id).await.unwrap();

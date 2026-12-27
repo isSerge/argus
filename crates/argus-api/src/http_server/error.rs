@@ -118,3 +118,56 @@ impl IntoResponse for ApiError {
         (status, Json(body)).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use argus_monitor::MonitorValidationError;
+
+    use super::*;
+
+    async fn respond(err: MonitorPersistenceValidationError) -> (StatusCode, serde_json::Value) {
+        let response = ApiError::from(err).into_response();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn monitor_persistence_errors_map_to_status_and_message() {
+        let validation = MonitorValidationError::InvalidAddress {
+            monitor_name: "m".into(),
+            address: "0xzz".into(),
+        };
+        let validation_message = validation.to_string();
+        let cases = [
+            (
+                MonitorPersistenceValidationError::Validation(validation),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                validation_message,
+            ),
+            (
+                MonitorPersistenceValidationError::NameConflict("m".into()),
+                StatusCode::CONFLICT,
+                "Monitor with name 'm' already exists.".to_string(),
+            ),
+            (
+                MonitorPersistenceValidationError::Persistence(PersistenceError::NotFound),
+                StatusCode::NOT_FOUND,
+                "Resource not found".to_string(),
+            ),
+            (
+                MonitorPersistenceValidationError::Persistence(PersistenceError::OperationFailed(
+                    "disk on fire".into(),
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "An internal server error occurred".to_string(),
+            ),
+        ];
+
+        for (err, status, message) in cases {
+            let (actual, body) = respond(err).await;
+            assert_eq!(actual, status);
+            assert_eq!(body, json!({ "error": message }));
+        }
+    }
+}

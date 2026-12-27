@@ -345,7 +345,7 @@ impl<'a> EvaluationContext<'a> {
                 serde_json::to_value(call.as_ref()).unwrap_or(serde_json::Value::Null)
             }));
         }
-        self.decoded_call_json_cache.as_ref().and_then(|v| v.clone())
+        self.decoded_call_json_cache.clone().flatten()
     }
 
     /// Returns `true` if this monitor has already produced a match during the
@@ -612,7 +612,11 @@ impl FilteringEngine for RhaiFilteringEngine {
                     .flat_map(|item| match engine.evaluate_item(item) {
                         Ok(matches) => matches,
                         Err(e) => {
-                            tracing::error!("Error evaluating item: {}", e);
+                            tracing::error!(
+                                error = %e,
+                                tx_hash = ?item.transaction.hash(),
+                                "Error evaluating item"
+                            );
                             vec![]
                         }
                     })
@@ -1439,7 +1443,7 @@ mod tests {
 
         let matches = engine.evaluate_item(&item).unwrap();
         assert!(matches.is_empty());
-        assert_eq!(engine.abi_service.decode_count(), 0);
+        assert_eq!(engine.abi_service.decode_attempts(), 0);
     }
 
     #[test]
@@ -1471,7 +1475,7 @@ mod tests {
 
         let matches = engine.evaluate_item(&item).unwrap();
         assert!(matches.is_empty());
-        assert_eq!(engine.abi_service.decode_count(), 0);
+        assert_eq!(engine.abi_service.decode_attempts(), 0);
     }
 
     #[test]
@@ -1511,7 +1515,7 @@ mod tests {
         let matches = engine.evaluate_item(&item).unwrap();
         assert_eq!(matches.len(), 2);
         assert!(matches.iter().all(|m| m.decoded_call.is_none()));
-        assert_eq!(engine.abi_service.decode_count(), 1);
+        assert_eq!(engine.abi_service.decode_attempts(), 1);
     }
 
     #[test]

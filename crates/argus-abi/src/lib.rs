@@ -187,7 +187,7 @@ pub struct AbiService {
     global_function_index: DashMap<[u8; 4], Vec<Arc<CachedContract>>>,
 
     #[cfg(any(test, feature = "test-utils"))]
-    decode_count: AtomicUsize,
+    decode_attempts: AtomicUsize,
 }
 
 impl AbiService {
@@ -200,7 +200,7 @@ impl AbiService {
             global_event_index: DashMap::new(),
             global_function_index: DashMap::new(),
             #[cfg(any(test, feature = "test-utils"))]
-            decode_count: AtomicUsize::new(0),
+            decode_attempts: AtomicUsize::new(0),
         }
     }
 
@@ -387,7 +387,7 @@ impl AbiService {
     /// falling back to global ABIs.
     pub fn decode_function_input(&self, tx: &AnyRpcTransaction) -> Result<DecodedCall, AbiError> {
         #[cfg(any(test, feature = "test-utils"))]
-        self.decode_count.fetch_add(1, Ordering::Relaxed);
+        self.decode_attempts.fetch_add(1, Ordering::Relaxed);
 
         let (to, selector) = extract_address_and_selector(tx)?;
 
@@ -403,8 +403,8 @@ impl AbiService {
     }
 
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn decode_count(&self) -> usize {
-        self.decode_count.load(Ordering::Relaxed)
+    pub fn decode_attempts(&self) -> usize {
+        self.decode_attempts.load(Ordering::Relaxed)
     }
 
     /// Attempts to decode a function's input using an address-specific ABI.

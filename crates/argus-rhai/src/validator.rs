@@ -382,10 +382,11 @@ mod tests {
     #[test]
     fn test_validate_analysis_sets_requires_receipt() {
         let validator = create_validator();
-        let script = "tx.gas_used > gwei(\"21000\")"; // Accessing receipt field
-        let analysis = validator.compiler.analyze_script(script).unwrap();
-        let result = validator.validate_analysis(analysis, None).unwrap();
-        assert!(result.requires_receipt);
+        for path in get_valid_receipt_rhai_paths() {
+            let analysis = validator.compiler.analyze_script(&format!("{path} > 0")).unwrap();
+            let result = validator.validate_analysis(analysis, None).unwrap();
+            assert!(result.requires_receipt, "{path}");
+        }
     }
 
     #[test]

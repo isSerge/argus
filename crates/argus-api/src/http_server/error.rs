@@ -66,7 +66,7 @@ impl From<ActionValidationError> for ApiError {
 impl From<MonitorPersistenceValidationError> for ApiError {
     fn from(err: MonitorPersistenceValidationError) -> Self {
         match err {
-            MonitorPersistenceValidationError::BusinessLogic(e) => {
+            MonitorPersistenceValidationError::Validation(e) => {
                 ApiError::UnprocessableEntity(e.to_string())
             }
             MonitorPersistenceValidationError::Persistence(p) => ApiError::from(p),
@@ -116,5 +116,88 @@ impl IntoResponse for ApiError {
         };
 
         (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use argus_monitor::MonitorValidationError;
+
+    use super::*;
+
+    async fn respond(err: impl Into<ApiError>) -> (StatusCode, serde_json::Value) {
+        let response = err.into().into_response();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn monitor_persistence_errors_map_to_status_and_message() {
+        let validation = MonitorValidationError::InvalidAddress {
+            monitor_name: "m".into(),
+            address: "0xzz".into(),
+        };
+        let validation_message = validation.to_string();
+        let cases = [
+            (
+                MonitorPersistenceValidationError::Validation(validation),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                validation_message,
+            ),
+            (
+                MonitorPersistenceValidationError::NameConflict("m".into()),
+                StatusCode::CONFLICT,
+                "Monitor with name 'm' already exists.".to_string(),
+            ),
+            // Delegation pin only: the validator path reaches the store solely via
+            // `get_monitors` (OperationFailed | SerializationError); a PUT's 404 comes
+            // from `update_monitor()?` through `From<PersistenceError>` (next test).
+            (
+                MonitorPersistenceValidationError::Persistence(PersistenceError::NotFound),
+                StatusCode::NOT_FOUND,
+                "Resource not found".to_string(),
+            ),
+            (
+                MonitorPersistenceValidationError::Persistence(PersistenceError::OperationFailed(
+                    "disk on fire".into(),
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "An internal server error occurred".to_string(),
+            ),
+        ];
+
+        for (err, status, message) in cases {
+            let (actual, body) = respond(err).await;
+            assert_eq!(actual, status);
+            assert_eq!(body, json!({ "error": message }));
+        }
+    }
+
+    #[tokio::test]
+    async fn persistence_errors_map_to_status_and_body() {
+        let cases = [
+            (
+                PersistenceError::NotFound,
+                StatusCode::NOT_FOUND,
+                json!({ "error": "Resource not found" }),
+            ),
+            (
+                PersistenceError::AbiInUse(vec!["m".into()]),
+                StatusCode::CONFLICT,
+                json!({ "error": "ABI is in use and cannot be deleted.", "monitors": ["m"] }),
+            ),
+            (
+                PersistenceError::OperationFailed("disk on fire".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "An internal server error occurred" }),
+            ),
+        ];
+
+        for (err, status, expected) in cases {
+            let (actual, body) = respond(err).await;
+            assert_eq!(actual, status);
+            assert_eq!(body, expected);
+        }
     }
 }

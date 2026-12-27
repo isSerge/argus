@@ -20,7 +20,9 @@ pub struct MonitorConfig {
     /// Blockchain network the monitor is associated with
     pub network: NetworkId,
 
-    /// Address of the monitor (optional)
+    /// Contract address; `"all"` (any ASCII case) lets a log-reading script match every
+    /// contract (then `abi_name` is required and `decoded_call` is rejected; otherwise the
+    /// sentinel is inert). `None` is for a transaction-only monitor.
     #[serde(default)]
     pub address: Option<String>,
 
@@ -62,9 +64,7 @@ pub struct Monitor {
     /// The blockchain network this monitor is associated with (e.g., Ethereum)
     pub network: NetworkId,
 
-    /// The specific address this monitor is tracking.
-    /// If `None`, the monitor will be applied to all transactions (e.g., for
-    /// native token transfers).
+    /// Same semantics as [`MonitorConfig::address`].
     pub address: Option<String>,
 
     /// The name of the ABI (Application Binary Interface) for the contract
@@ -132,6 +132,12 @@ impl MonitorConfig {
     }
 }
 
+/// A global monitor (`address: "all"`, any ASCII case) matches logs on every
+/// contract instead of one address.
+pub fn is_global_address(address: &str) -> bool {
+    address.eq_ignore_ascii_case("all")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +176,15 @@ mod tests {
         assert_eq!(monitor.address, None);
         assert_eq!(monitor.filter_script, "parse_bigint(tx.value) > parse_bigint(1000)");
         assert!(monitor.actions.is_empty());
+    }
+
+    #[test]
+    fn test_is_global_address_sentinel() {
+        for address in ["all", "ALL", "All", "aLl"] {
+            assert!(is_global_address(address), "{address:?}");
+        }
+        for address in ["", "0x0000000000000000000000000000000000000001", "all ", "allx"] {
+            assert!(!is_global_address(address), "{address:?}");
+        }
     }
 }

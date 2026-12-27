@@ -19,7 +19,10 @@ use argus_abi::AbiService;
 pub use argus_core::metrics::{AppMetrics, Metrics};
 use argus_core::{
     config::{AppConfig, InitialStartBlock},
-    models::{action::ActionConfig, monitor::MonitorConfig},
+    models::{
+        action::ActionConfig,
+        monitor::{MonitorConfig, is_global_address},
+    },
     persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
 };
 use argus_dispatch::{ActionDispatcher, template::TemplateService};
@@ -425,7 +428,7 @@ impl AppContextBuilder {
 
         for monitor in &monitors {
             if let (Some(address_str), Some(abi_name)) = (&monitor.address, &monitor.abi_name) {
-                if address_str.eq_ignore_ascii_case("all") {
+                if is_global_address(address_str) {
                     abi_service.add_global_abi(abi_name).map_err(|e| {
                         InitializationError::AbiLoad(format!(
                             "Failed to add global ABI '{}' for monitor '{}': {}",

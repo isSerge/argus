@@ -7,6 +7,9 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+#[cfg(any(test, feature = "test-utils"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use alloy::{
     consensus::Transaction as _,
     dyn_abi::{self, DynSolValue, EventExt},
@@ -182,6 +185,9 @@ pub struct AbiService {
 
     /// Lookup index for global functions by their selector.
     global_function_index: DashMap<[u8; 4], Vec<Arc<CachedContract>>>,
+
+    #[cfg(any(test, feature = "test-utils"))]
+    decode_count: AtomicUsize,
 }
 
 impl AbiService {
@@ -193,6 +199,8 @@ impl AbiService {
             global_contracts: DashMap::new(),
             global_event_index: DashMap::new(),
             global_function_index: DashMap::new(),
+            #[cfg(any(test, feature = "test-utils"))]
+            decode_count: AtomicUsize::new(0),
         }
     }
 
@@ -378,6 +386,9 @@ impl AbiService {
     /// Decodes a function call by first trying address-specific ABIs, then
     /// falling back to global ABIs.
     pub fn decode_function_input(&self, tx: &AnyRpcTransaction) -> Result<DecodedCall, AbiError> {
+        #[cfg(any(test, feature = "test-utils"))]
+        self.decode_count.fetch_add(1, Ordering::Relaxed);
+
         let (to, selector) = extract_address_and_selector(tx)?;
 
         let result = self
@@ -389,6 +400,11 @@ impl AbiService {
             Some(Err(e)) => Err(e),
             None => Err(AbiError::FunctionNotFound { selector, address: to }),
         }
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn decode_count(&self) -> usize {
+        self.decode_count.load(Ordering::Relaxed)
     }
 
     /// Attempts to decode a function's input using an address-specific ABI.

@@ -174,6 +174,7 @@ pub trait FilteringEngine: Send + Sync {
 /// moved into `spawn_blocking` closures without lifetime issues.
 #[derive(Debug, Clone)]
 pub struct RhaiFilteringEngine {
+    // TODO: hold `Arc<dyn AbiDecoding>` so tests observe decodes without a test-only counter.
     abi_service: Arc<AbiService>,
     engine: Arc<Engine>,
     execution_timeout: Duration,
@@ -288,8 +289,6 @@ impl<'a> EvaluationContext<'a> {
         result
     }
 
-    /// Lazily decodes the transaction's calldata and caches the outcome —
-    /// including failure — so the decode runs at most once per item.
     fn get_or_decode_call(&mut self, abi_service: &AbiService) -> Option<Arc<DecodedCall>> {
         self.decoded_call_cache
             .get_or_insert_with(|| {
@@ -298,8 +297,6 @@ impl<'a> EvaluationContext<'a> {
             .clone()
     }
 
-    /// Skips the decode for monitors without the `CALL` capability — their
-    /// scripts cannot read `decoded_call`.
     fn decoded_call_for(
         &mut self,
         abi_service: &AbiService,
@@ -1406,6 +1403,105 @@ mod tests {
         let log_match =
             matches.iter().find(|m| m.monitor_id == 1).expect("log-only monitor matches");
         assert_eq!(log_match.decoded_call.as_ref().unwrap()["name"], "transfer");
+    }
+
+    #[test]
+    fn test_no_calldata_decode_for_non_call_monitor_without_match() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script("tx.value > parse_bigint(\"200\")")
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(TX_INPUT_DATA.parse().unwrap())
+            .value(U256::from(150))
+            .build();
+        let item = CorrelatedBlockItem::new(tx, vec![], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert!(matches.is_empty());
+        assert_eq!(engine.abi_service.decode_count(), 0);
+    }
+
+    #[test]
+    fn test_no_calldata_decode_for_log_only_monitor_without_match() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script("log.name == \"Transfer\" && log.params.value > parse_bigint(\"5000\")")
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(TX_INPUT_DATA.parse().unwrap())
+            .build();
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert!(matches.is_empty());
+        assert_eq!(engine.abi_service.decode_count(), 0);
+    }
+
+    #[test]
+    fn test_calldata_decoded_once_and_cached_on_failure_across_passes() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let log_monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script(r#"decoded_call.name == "" && log.name == "Transfer""#)
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let tx_monitor = MonitorBuilder::new()
+            .id(2)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script(r#"decoded_call.name == """#)
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![log_monitor, tx_monitor], abi_service);
+
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(b256!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").into())
+            .build();
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert!(matches.iter().all(|m| m.decoded_call.is_none()));
+        assert_eq!(engine.abi_service.decode_count(), 1);
     }
 
     #[test]

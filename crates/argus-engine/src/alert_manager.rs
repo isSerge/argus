@@ -13,7 +13,7 @@ use argus_core::{
         traits::{KeyValueStore, OutboxRepository},
     },
 };
-use argus_dispatch::{ActionPayload, error::ActionDispatcherError};
+use argus_dispatch::ActionPayload;
 use dashmap::DashMap;
 use thiserror::Error;
 use tokio::sync::Mutex;
@@ -49,10 +49,6 @@ pub struct AlertManager<K: KeyValueStore, O: OutboxRepository = K> {
 /// Errors that can occur within the AlertManager
 #[derive(Debug, Error)]
 pub enum AlertManagerError {
-    /// Error occurred in the notification service
-    #[error("Notification error: {0}")]
-    ActionDispatcherError(#[from] ActionDispatcherError),
-
     /// Error occurred in the state repository
     // TODO: funnels failures from both `kv_store` and `outbox_repo`; split into per-store variants (e.g. `KvStoreError` / `OutboxEnqueueError`) to align with the separated trait boundary.
     #[error("State repository error: {0}")]

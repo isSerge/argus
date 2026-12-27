@@ -288,6 +288,16 @@ impl<'a> EvaluationContext<'a> {
         result
     }
 
+    /// Lazily decodes the transaction's calldata and caches the outcome —
+    /// including failure — so the decode runs at most once per item.
+    fn get_or_decode_call(&mut self, abi_service: &AbiService) -> Option<Arc<DecodedCall>> {
+        self.decoded_call_cache
+            .get_or_insert_with(|| {
+                abi_service.decode_function_input(&self.item.transaction.0).ok().map(Arc::new)
+            })
+            .clone()
+    }
+
     /// Lazily builds the Rhai transaction map and caches it for reuse across
     /// multiple log matches within the same transaction.
     fn get_tx_map(&mut self) -> Map {
@@ -409,20 +419,12 @@ impl RhaiFilteringEngine {
                 if !scope_initialized {
                     scope.push_constant("tx", context.get_tx_map());
 
-                    let mut decoded_call_result = None;
-                    if cm.caps.contains(MonitorCapabilities::CALL) {
-                        if context.decoded_call_cache.is_none() {
-                            context.decoded_call_cache = Some(
-                                self.abi_service
-                                    .decode_function_input(&context.item.transaction.0)
-                                    .ok()
-                                    .map(Arc::new),
-                            );
-                        }
-                        decoded_call_result = context.decoded_call_cache.as_ref().unwrap().clone();
-                    }
-
-                    scope.push_constant("decoded_call", CallProxy(decoded_call_result));
+                    let decoded_call = cm
+                        .caps
+                        .contains(MonitorCapabilities::CALL)
+                        .then(|| context.get_or_decode_call(&self.abi_service))
+                        .flatten();
+                    scope.push_constant("decoded_call", CallProxy(decoded_call));
                     base_len = scope.len();
                     scope_initialized = true;
                 }
@@ -480,21 +482,14 @@ impl RhaiFilteringEngine {
             // Use the pre-compiled AST stored on ClassifiedMonitor.
             let ast = &cm.analysis.ast;
 
-            let mut decoded_call_result = None;
-            if cm.caps.contains(MonitorCapabilities::CALL) {
-                if context.decoded_call_cache.is_none() {
-                    context.decoded_call_cache = Some(
-                        self.abi_service
-                            .decode_function_input(&context.item.transaction.0)
-                            .ok()
-                            .map(Arc::new),
-                    );
-                }
-                decoded_call_result = context.decoded_call_cache.as_ref().unwrap().clone();
-            }
+            let decoded_call = cm
+                .caps
+                .contains(MonitorCapabilities::CALL)
+                .then(|| context.get_or_decode_call(&self.abi_service))
+                .flatten();
 
             scope.push("log", LogProxy(None));
-            scope.push("decoded_call", CallProxy(decoded_call_result));
+            scope.push("decoded_call", CallProxy(decoded_call));
 
             let is_match = self.eval_ast_bool_secure(ast, &mut scope)?;
             scope.rewind(base_len);

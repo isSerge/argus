@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rust toolchain pinned to `1.99.0` via `rust-toolchain.toml` (with `rustfmt` and `clippy` components), aligned across CI and the Dockerfile.
 - Monitor write endpoints return `2xx` for a persisted change instead of `500` when the supervisor has stopped; monitor and action writes log the lost reload (`warn`), including writes that finish while the supervisor is shutting down.
 - `shutdown_timeout` now also bounds the final state flush, which gets at least a quarter of it; before, the flush was unbounded after an immediate abort. Raise it if you sized it for a slow outbox drain.
+- Match payloads carry `decoded_call` whenever the calldata decodes against an address-linked or global ABI, regardless of the matching monitor; previously it depended on monitor evaluation order (wire-additive).
 
 ### Fixed
 

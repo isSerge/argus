@@ -933,13 +933,13 @@ mod tests {
             ),
             "expected ConstraintViolation {{ kind: Unique }}, got {result:?}"
         );
-        // thiserror's Display does not render `source`; the driver error must stay reachable by type.
         let err = result.unwrap_err();
         let driver = err
             .source()
             .and_then(|s| s.downcast_ref::<sqlx::Error>())
             .expect("sqlx error kept as source");
         assert!(driver.to_string().contains("UNIQUE constraint failed"), "{driver}");
+        assert!(format!("{err}").contains("UNIQUE constraint failed"), "{err}");
 
         // The batch rolled back with its transaction: even the first INSERT is gone.
         let monitors = repo.get_monitors(&network_id).await.unwrap();

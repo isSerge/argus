@@ -35,7 +35,7 @@ pub enum PersistenceError {
     InvalidInput(String),
 
     /// A database constraint rejected the write; `source` is the driver error.
-    #[error("A database constraint rejected the write ({kind:?})")]
+    #[error("A database constraint rejected the write ({kind:?}): {source}")]
     ConstraintViolation {
         kind: ConstraintKind,
         #[source]

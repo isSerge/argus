@@ -528,8 +528,9 @@ mod tests {
         matches.iter().map(|m| m.transaction_hash).collect()
     }
 
-    // Provenance: `SqliteStateRepository::{enqueue_outbox_batch, set_json_state}` map sqlx errors via
-    // `OperationFailed(e.to_string())`; a locked database renders as "(code: 5) database is locked".
+    // Provenance: `SqliteStateRepository` classifies sqlx errors via `persistence_error`
+    // (`crates/argus-store/src/lib.rs`); SQLITE_BUSY is no constraint there, so it still surfaces as
+    // `OperationFailed(e.to_string())`, rendering "error returned from database: (code: 5) database is locked".
     fn db_locked() -> PersistenceError {
         PersistenceError::OperationFailed(
             "error returned from database: (code: 5) database is locked".to_string(),

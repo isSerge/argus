@@ -82,7 +82,7 @@ async fn run_supervisor(
 
     tracing::info!("Supervisor initialized, starting monitoring...");
 
-    supervisor.run().await?;
+    supervisor.run().await;
 
     Ok(())
 }

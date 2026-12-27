@@ -8,10 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use argus::{
-    context::AppMetrics,
-    supervisor::{Supervisor, SupervisorError},
-};
+use argus::{context::AppMetrics, supervisor::Supervisor};
 use argus_abi::AbiService;
 use argus_core::{
     config::{AppConfig, RhaiConfig, ServerConfig},
@@ -49,7 +46,7 @@ struct ParkedWrite {
     stream: TcpStream,
     /// Task-failure trigger: the ingestor panics on its next poll.
     fail: Arc<AtomicBool>,
-    run: JoinHandle<Result<(), SupervisorError>>,
+    run: JoinHandle<()>,
 }
 
 async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
@@ -146,8 +143,7 @@ async fn assert_drained(ParkedWrite { repo, address, mut stream, mut run, .. }: 
     tokio::time::timeout(DEADLINE, run)
         .await
         .expect("run must return once drained")
-        .expect("run task panicked")
-        .expect("run must succeed");
+        .expect("run task panicked");
     let monitors = repo.get_monitors(&NetworkId::default()).await.expect("monitors");
     assert_eq!(
         monitors.iter().map(|monitor| monitor.name.as_str()).collect::<Vec<_>>(),
@@ -201,8 +197,7 @@ async fn run_forces_drain_when_a_write_outlives_the_drain_deadline() {
     tokio::time::timeout(DEADLINE, &mut run)
         .await
         .expect("run must return by the deadline")
-        .expect("run task panicked")
-        .expect("run must succeed");
+        .expect("run task panicked");
     let waited = triggered.elapsed();
     assert!(waited >= Duration::from_millis(1500), "drain must wait for its deadline: {waited:?}");
     assert!(waited < Duration::from_secs(3), "run must not wait for the straggler: {waited:?}");

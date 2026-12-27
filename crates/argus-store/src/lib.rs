@@ -774,4 +774,14 @@ mod tests {
 
         assert!(matches!(repo.delete_abi("ghost").await, Err(PersistenceError::NotFound)));
     }
+
+    #[tokio::test]
+    async fn test_delete_abi_on_closed_pool_is_operation_failed() {
+        let repo = setup_test_db().await;
+        repo.close().await;
+        assert!(matches!(
+            repo.delete_abi("ERC20").await,
+            Err(PersistenceError::OperationFailed(_))
+        ));
+    }
 }

@@ -27,91 +27,19 @@ use argus_api::http_server;
 use argus_core::{
     config::AppConfig,
     models::{BlockData, CorrelatedBlockData, monitor::Monitor, monitor_match::MonitorMatch},
-    persistence::{
-        error::PersistenceError,
-        traits::{AppRepository, KeyValueStore, OutboxRepository},
-    },
-    providers::traits::{DataSource, DataSourceError},
+    persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
+    providers::traits::DataSource,
 };
-use argus_dispatch::{ActionDispatcher, error::ActionDispatcherError};
+use argus_dispatch::ActionDispatcher;
 use argus_engine::{
     alert_manager::AlertManager, block_ingestor::BlockIngestor, block_processor::BlockProcessor,
     filtering::FilteringEngine, outbox_processor::OutboxProcessor,
 };
-use argus_monitor::{MonitorManager, MonitorValidationError, MonitorValidator};
-use argus_providers::rpc::ProviderError;
+use argus_monitor::{MonitorManager, MonitorValidator};
 use builder::SupervisorBuilder;
-use thiserror::Error;
 use tokio::{signal, sync::mpsc, task::JoinSet};
 
 use crate::context::AppMetrics;
-
-/// Represents the set of errors that can occur during the supervisor's
-/// operation.
-#[derive(Debug, Error)]
-pub enum SupervisorError {
-    /// A required configuration was not provided to the `SupervisorBuilder`.
-    #[error("Missing configuration for Supervisor")]
-    MissingConfig,
-
-    /// A state repository was not provided to the `SupervisorBuilder`.
-    #[error("Missing state repository for Supervisor")]
-    MissingStateRepository,
-
-    /// An app metrics was not provided to the `SupervisorBuilder`.
-    #[error("Missing app metrics for Supervisor")]
-    MissingAppMetrics,
-
-    /// An ABI service was not provided to the `SupervisorBuilder`.
-    #[error("Missing ABI service for Supervisor")]
-    MissingAbiService,
-
-    /// A notification service was not provided to the `SupervisorBuilder`.
-    #[error("Missing notification service for Supervisor")]
-    MissingNotificationService,
-
-    /// A data source was not provided to the `SupervisorBuilder`.
-    #[error("Missing data source for Supervisor")]
-    MissingDataSource,
-
-    /// An error occurred while trying to load monitors from the state
-    /// repository.
-    #[error("Failed to load monitors from state repository: {0}")]
-    MonitorLoadError(#[from] PersistenceError),
-
-    /// A critical error occurred in the data source during block fetching.
-    #[error("Data source error: {0}")]
-    DataSourceError(#[from] DataSourceError),
-
-    /// The channel for communicating with a downstream service was closed
-    /// unexpectedly.
-    #[error("Channel closed")]
-    ChannelClosed,
-
-    /// An error occurred during monitor validation.
-    #[error("Monitor validation error: {0}")]
-    MonitorValidationError(#[from] MonitorValidationError),
-
-    /// An error occurred due to an invalid configuration.
-    #[error("Invalid configuration: {0}")]
-    InvalidConfiguration(String),
-
-    /// A script compiler was not provided to the `SupervisorBuilder`.
-    #[error("Missing script compiler for Supervisor")]
-    MissingScriptCompiler,
-
-    /// An error occurred while trying to create a provider.
-    #[error("Provider creation failed: {0}")]
-    ProviderError(#[from] ProviderError),
-
-    /// A provider was not provided to the `SupervisorBuilder`.
-    #[error("Missing provider for Supervisor")]
-    MissingProvider,
-
-    /// An error occurred in the action dispatcher.
-    #[error("Action dispatcher error: {0}")]
-    ActionDispatcher(#[from] ActionDispatcherError),
-}
 
 /// Names every supervised task so a forced drain can say which ones straggled.
 type Roles = HashMap<tokio::task::Id, &'static str>;
@@ -340,7 +268,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     ///    - Monitors the health of all spawned tasks via the `JoinSet`.
     /// 4. Upon shutdown, it joins the tasks and cleans up within one `shutdown_timeout` budget,
     ///    of which the drain may spend up to three quarters.
-    pub async fn run(mut self) -> Result<(), SupervisorError> {
+    pub async fn run(mut self) {
         // Process signals are inputs to the supervision loop, not supervised services: a task
         // failure must not wait on a signal listener to drain.
         let signal_received = shutdown_signal();
@@ -567,7 +495,6 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         }
 
         tracing::info!("Supervisor shutdown complete.");
-        Ok(())
     }
 
     /// Returns a new `SupervisorBuilder` instance.

@@ -27,6 +27,10 @@ fn parse_block_hash(s: &str) -> Result<B256, PersistenceError> {
     })
 }
 
+fn is_foreign_key_violation(e: &sqlx::Error) -> bool {
+    e.as_database_error().is_some_and(|db| db.kind() == sqlx::error::ErrorKind::ForeignKeyViolation)
+}
+
 // Helper struct for mapping from the database row
 #[derive(sqlx::FromRow)]
 struct MonitorRow {
@@ -594,41 +598,40 @@ impl AppRepository for SqliteStateRepository {
     /// Deletes an ABI by its name.
     #[tracing::instrument(skip(self), level = "debug")]
     async fn delete_abi(&self, name: &str) -> Result<(), PersistenceError> {
-        // Check if any monitors are using this ABI and get their names
-        let monitors_using_abi = self
-            .execute_query_with_error_handling(
-                "check monitors using abi",
-                sqlx::query!("SELECT name FROM monitors WHERE abi_name = ?", name)
-                    .fetch_all(&self.pool),
-            )
-            .await?
-            .into_iter()
-            .map(|row| row.name)
-            .collect::<Vec<_>>();
-
-        if !monitors_using_abi.is_empty() {
-            tracing::warn!(
-                name,
-                monitors = ?monitors_using_abi,
-                "ABI deletion blocked: ABI in use."
-            );
-            return Err(PersistenceError::AbiInUse(monitors_using_abi));
+        // Bypasses `execute_query_with_error_handling`, which erases the error before it can be classified.
+        match sqlx::query!("DELETE FROM abis WHERE name = ?", name).execute(&self.pool).await {
+            Ok(result) if result.rows_affected() == 0 => {
+                tracing::warn!(name, "ABI not found for deletion.");
+                Err(PersistenceError::NotFound)
+            }
+            Ok(_) => {
+                tracing::info!(name, "ABI deleted successfully.");
+                Ok(())
+            }
+            // On `DELETE FROM abis` a foreign-key violation means a monitor references this ABI.
+            Err(e) if is_foreign_key_violation(&e) => {
+                let monitors_using_abi = self
+                    .execute_query_with_error_handling(
+                        "check monitors using abi",
+                        sqlx::query!("SELECT name FROM monitors WHERE abi_name = ?", name)
+                            .fetch_all(&self.pool),
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|row| row.name)
+                    .collect::<Vec<_>>();
+                tracing::warn!(
+                    name,
+                    monitors = ?monitors_using_abi,
+                    "ABI deletion blocked: ABI in use."
+                );
+                Err(PersistenceError::AbiInUse(monitors_using_abi))
+            }
+            Err(e) => {
+                tracing::error!(error = %e, operation = "delete abi", "Database operation failed.");
+                Err(PersistenceError::OperationFailed(e.to_string()))
+            }
         }
-
-        let result = self
-            .execute_query_with_error_handling(
-                "delete abi",
-                sqlx::query!("DELETE FROM abis WHERE name = ?", name).execute(&self.pool),
-            )
-            .await?;
-
-        if result.rows_affected() == 0 {
-            tracing::warn!(name, "ABI not found for deletion.");
-            return Err(PersistenceError::NotFound);
-        }
-
-        tracing::info!(name, "ABI deleted successfully.");
-        Ok(())
     }
 
     /// Retrieves all ABIs as a vector of (name, abi_json_string) tuples.

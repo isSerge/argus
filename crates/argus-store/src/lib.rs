@@ -23,7 +23,9 @@ impl SqliteStateRepository {
     pub async fn new(database_url: &str) -> Result<Self, PersistenceError> {
         let options = SqliteConnectOptions::from_str(database_url)
             .map_err(|e| PersistenceError::InvalidInput(e.to_string()))?
-            .create_if_missing(true);
+            .create_if_missing(true)
+            // sqlx's default (sqlx-sqlite 0.8.6, options/mod.rs:185); delete_abi's in-use verdict is this constraint.
+            .foreign_keys(true);
         let pool = SqlitePool::connect_with(options).await.map_err(|e| {
             PersistenceError::OperationFailed(format!("Failed to connect to database: {}", e))
         })?;
@@ -723,5 +725,53 @@ mod tests {
 
         let pending = repo.get_pending_outbox(100).await.unwrap();
         assert_eq!(pending.len(), 2, "distinct keys should both be kept");
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_blocked_by_referencing_monitor() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        repo.create_abi("ERC20", "[]").await.unwrap();
+        repo.add_monitors(
+            &network_id,
+            vec![MonitorConfig::from_config(
+                "ERC20 Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1234567890123456789012345678901234567890".to_string()),
+                Some("ERC20".to_string()),
+                "true".to_string(),
+                vec![],
+            )],
+        )
+        .await
+        .unwrap();
+
+        let result = repo.delete_abi("ERC20").await;
+        assert!(
+            matches!(
+                &result,
+                Err(PersistenceError::AbiInUse(monitors)) if monitors == &vec!["ERC20 Monitor".to_string()]
+            ),
+            "expected AbiInUse([\"ERC20 Monitor\"]), got {result:?}"
+        );
+        assert!(repo.get_abi("ERC20").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_succeeds_when_not_referenced() {
+        let repo = setup_test_db().await;
+
+        repo.create_abi("orphan", "[]").await.unwrap();
+
+        repo.delete_abi("orphan").await.unwrap();
+        assert!(repo.get_abi("orphan").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_missing_returns_not_found() {
+        let repo = setup_test_db().await;
+
+        assert!(matches!(repo.delete_abi("ghost").await, Err(PersistenceError::NotFound)));
     }
 }

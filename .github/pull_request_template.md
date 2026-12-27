@@ -1,3 +1,5 @@
+<!-- External pull requests are not accepted — see https://github.com/isSerge/argus-rs/blob/main/CONTRIBUTING.md. To become a contributor, email isserge@protonmail.com before opening a PR. -->
+
 # Summary
 
 # Changes

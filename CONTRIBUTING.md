@@ -1,67 +1,19 @@
 # Contributing to Argus
 
-First off, thank you for considering contributing to Argus! This document provides some guidelines for contributing to Argus. Please feel free to propose changes to this document in a pull request.
+## Pull requests are not accepted from external contributors
 
-## How Can I Contribute?
+Argus does not accept pull requests from people outside the contributor team. Pull requests opened by non-contributors are closed without review. Bugs and feature requests go through issues.
 
-There are many ways to contribute, from writing code and documentation to reporting bugs and suggesting features.
+## Reporting bugs
 
-### Reporting Bugs
+Search the [existing issues](https://github.com/isSerge/argus-rs/issues) first. If none match, [open a new issue](https://github.com/isSerge/argus-rs/issues/new) with a title, a clear description, as much relevant information as possible, and a code sample or executable test case showing the expected behavior that is not occurring.
 
-If you find a bug, please ensure the bug was not already reported by searching on GitHub under [Issues](https://github.com/isSerge/argus-rs/issues).
+## Suggesting enhancements
 
-If you're unable to find an open issue addressing the problem, [open a new one](https://github.com/isSerge/argus-rs/issues/new). Be sure to include a **title and clear description**, as much relevant information as possible, and a **code sample or an executable test case** demonstrating the expected behavior that is not occurring.
+[Open an issue](https://github.com/isSerge/argus-rs/issues/new) with a clear title and description: what you propose and why it would benefit the project.
 
-### Suggesting Enhancements
+## Becoming a contributor
 
-If you have an idea for a new feature or an improvement to an existing one, please open an issue with a clear title and description. Explain your suggestion and why it would be beneficial to the project.
+To contribute code, email **isserge@protonmail.com** before opening a pull request. Include what you want to work on — a link to an existing issue, or a short proposal
 
-## Your First Code Contribution
-
-Unsure where to begin contributing to Argus? You can start by looking through `good first issue` and `help wanted` issues.
-
-### Development Setup
-
-1.  **Install Rust:** If you don't have it already, install the Rust toolchain using [rustup](https://rustup.rs/).
-2.  **Clone the repository:** `git clone https://github.com/isSerge/argus-rs.git`
-3.  **Build the project:** `cargo build`
-4.  **You're ready to go!**
-
-### Making Changes
-
-1.  Create a new branch for your changes:
-    ```sh
-    git checkout -b my-feature-branch
-    ```
-2.  Make your changes, ensuring you add or update tests as appropriate.
-3.  Ensure your code is well-formatted and free of common issues by running the following commands:
-    ```sh
-    # Format the code
-    cargo fmt --all
-
-    # Run Clippy to catch common mistakes
-    cargo clippy --all -- -D warnings
-    ```
-4.  Run the test suite to ensure everything is still working correctly:
-    ```sh
-    cargo test
-    ```
-5.  Commit your changes with a clear and descriptive commit message.
-
-### Performance Benchmarking
-
-To prevent performance regressions, Argus includes a suite of benchmarks. If your changes could impact performance, please run the benchmarks and include the results in your pull request description.
-
-For detailed instructions on how to run the benchmarks, see the [benchmarks/README.md](./benchmarks/README.md) file.
-
-### Submitting a Pull Request
-
-1.  Push your branch to your fork on GitHub.
-2.  Open a pull request to the `main` branch of the Argus repository.
-3.  Fill out the pull request template, providing a clear description of your changes and linking to any relevant issues.
-4.  Ensure all CI checks pass.
-5.  A maintainer will review your PR, provide feedback, and merge it once it's ready.
-
-## Releases
-
-Releases are performed by maintainers following the checklist in [RELEASING.md](./RELEASING.md).
+Once you have been added to the contributor team, push a branch and open a pull request against `main` as normal.

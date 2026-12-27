@@ -20,8 +20,9 @@ pub struct MonitorConfig {
     /// Blockchain network the monitor is associated with
     pub network: NetworkId,
 
-    /// Contract address, or `"all"` (any ASCII case) to match logs on every
-    /// contract (requires `abi_name`); `None` disables log and calldata decoding.
+    /// Contract address; `"all"` (any ASCII case) lets a log-reading script match every
+    /// contract (then `abi_name` is required and `decoded_call` is rejected; otherwise the
+    /// sentinel is inert). `None` is for a transaction-only monitor.
     #[serde(default)]
     pub address: Option<String>,
 

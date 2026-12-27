@@ -32,7 +32,7 @@ impl SqliteStateRepository {
         tracing::info!(database_url, "Successfully connected to SQLite database.");
         Ok(Self { pool })
     }
-
+    
     /// Runs database migrations.
     #[tracing::instrument(skip(self), level = "info")]
     pub async fn run_migrations(&self) -> Result<(), PersistenceError> {
@@ -63,7 +63,7 @@ impl SqliteStateRepository {
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, pragma = %pragma, operation = %operation, "Failed to execute PRAGMA command.");
-                PersistenceError::OperationFailed(e.to_string())
+                persistence_error(e)
             })?;
         Ok(())
     }
@@ -95,19 +95,47 @@ impl SqliteStateRepository {
     }
 
     /// Helper to execute database queries with consistent error handling
-    async fn execute_query_with_error_handling<F, T, E>(
+    async fn execute_query_with_error_handling<F, T>(
         &self,
         operation: &str,
         query_fn: F,
     ) -> Result<T, PersistenceError>
     where
-        F: std::future::Future<Output = Result<T, E>>,
-        E: std::error::Error,
+        F: std::future::Future<Output = Result<T, sqlx::Error>>,
     {
         query_fn.await.map_err(|e| {
             tracing::error!(error = %e, operation = %operation, "Database operation failed.");
-            PersistenceError::OperationFailed(e.to_string())
+            persistence_error(e)
         })
+    }
+}
+
+/// Constraint hits keep their kind and the driver error as source; everything else is `OperationFailed`.
+pub(crate) fn persistence_error(e: sqlx::Error) -> PersistenceError {
+    use argus_core::persistence::error::ConstraintKind;
+
+    match e.as_database_error().map(|db| db.kind()) {
+        Some(sqlx::error::ErrorKind::UniqueViolation) => PersistenceError::ConstraintViolation {
+            kind: ConstraintKind::Unique,
+            source: Box::new(e),
+        },
+        Some(sqlx::error::ErrorKind::ForeignKeyViolation) => {
+            PersistenceError::ConstraintViolation {
+                kind: ConstraintKind::ForeignKey,
+                source: Box::new(e),
+            }
+        }
+        Some(sqlx::error::ErrorKind::NotNullViolation) => PersistenceError::ConstraintViolation {
+            kind: ConstraintKind::NotNull,
+            source: Box::new(e),
+        },
+        Some(sqlx::error::ErrorKind::CheckViolation) => PersistenceError::ConstraintViolation {
+            kind: ConstraintKind::Check,
+            source: Box::new(e),
+        },
+        // `Other` is sqlx's only non-constraint kind and `ErrorKind` is `#[non_exhaustive]`;
+        // a missing database error is no constraint either.
+        _ => PersistenceError::OperationFailed(e.to_string()),
     }
 }
 
@@ -125,6 +153,7 @@ mod tests {
             monitor_match::{LogDetails, MonitorMatch},
             notification::NotificationMessage,
         },
+        persistence::error::ConstraintKind,
         persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
         test_utils::ActionBuilder,
     };
@@ -783,5 +812,48 @@ mod tests {
             repo.delete_abi("ERC20").await,
             Err(PersistenceError::OperationFailed(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn test_add_monitors_duplicate_name_is_unique_violation() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        repo.create_abi("test", "[]").await.unwrap();
+
+        let make_monitor = || {
+            MonitorConfig::from_config(
+                "Duplicate Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1111111111111111111111111111111111111111".to_string()),
+                Some("test".to_string()),
+                "true".to_string(),
+                vec![],
+            )
+        };
+
+        // The batch hits the `monitors(network, name)` unique index mid-transaction.
+        let result = repo.add_monitors(&network_id, vec![make_monitor(), make_monitor()]).await;
+        assert!(
+            matches!(
+                &result,
+                Err(PersistenceError::ConstraintViolation { kind: ConstraintKind::Unique, .. })
+            ),
+            "expected ConstraintViolation {{ kind: Unique }}, got {result:?}"
+        );
+        // thiserror's Display does not render `source`; walk the chain for the driver text.
+        let err = result.unwrap_err();
+        let err_chain = std::iter::successors(Some(&err as &dyn std::error::Error), |e| e.source())
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join(": ");
+        assert!(
+            err_chain.contains("UNIQUE constraint failed"),
+            "expected sqlite driver text in error chain: {err_chain}"
+        );
+
+        // The batch rolled back with its transaction: even the first INSERT is gone.
+        let monitors = repo.get_monitors(&network_id).await.unwrap();
+        assert!(monitors.is_empty());
     }
 }

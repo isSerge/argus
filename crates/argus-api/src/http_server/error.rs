@@ -121,6 +121,7 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 mod tests {
+    use argus_core::persistence::error::ConstraintKind;
     use argus_monitor::MonitorValidationError;
 
     use super::*;
@@ -189,6 +190,14 @@ mod tests {
             ),
             (
                 PersistenceError::OperationFailed("disk on fire".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "An internal server error occurred" }),
+            ),
+            (
+                PersistenceError::ConstraintViolation {
+                    kind: ConstraintKind::Unique,
+                    source: "disk on fire".into(),
+                },
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({ "error": "An internal server error occurred" }),
             ),

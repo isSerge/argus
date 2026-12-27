@@ -2,6 +2,15 @@
 
 use thiserror::Error;
 
+/// Which database constraint rejected a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstraintKind {
+    Unique,
+    ForeignKey,
+    NotNull,
+    Check,
+}
+
 /// Errors that can occur in the persistence layer.
 #[derive(Error, Debug)]
 pub enum PersistenceError {
@@ -24,6 +33,14 @@ pub enum PersistenceError {
     /// An invalid configuration or input was provided.
     #[error("An invalid configuration or input was provided: {0}")]
     InvalidInput(String),
+
+    /// A database constraint rejected the write; `source` is the driver error.
+    #[error("A database constraint rejected the write ({kind:?})")]
+    ConstraintViolation {
+        kind: ConstraintKind,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
 
     /// The ABI is in use by one or more monitors.
     #[error("ABI is in use by monitors: {0:?}")]

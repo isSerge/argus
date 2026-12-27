@@ -1,10 +1,7 @@
 //! This module is responsible for classifying monitors, analyzing their
 //! scripts, and maintaining the overall state of the monitoring system.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use arc_swap::{ArcSwap, Guard};
 use argus_abi::AbiService;
@@ -12,14 +9,10 @@ use argus_core::{
     models::monitor::{Monitor, MonitorStatus},
     monitor::{InterestRegistry, RegistryProvider},
 };
-use argus_rhai::{RhaiCompiler, ScriptAnalysis};
+use argus_rhai::{RhaiCompiler, ScriptAnalysis, get_valid_receipt_rhai_paths};
 use bitflags::bitflags;
 
 use super::InterestRegistryBuilder;
-
-const TX_GAS_USED: &str = "tx.gas_used";
-const TX_STATUS: &str = "tx.status";
-const TX_EFFECTIVE_GAS_PRICE: &str = "tx.effective_gas_price";
 
 /// A monitor along with its capabilities and script analysis.
 #[derive(Debug, Clone)]
@@ -30,6 +23,32 @@ pub struct ClassifiedMonitor {
     pub caps: MonitorCapabilities,
     /// The detailed analysis of the monitor's filter script.
     pub analysis: ScriptAnalysis,
+}
+
+impl ClassifiedMonitor {
+    /// Falls back to [`MonitorCapabilities::TX`] when the script touches no
+    /// context, so `caps` is never empty.
+    fn new(monitor: Monitor, analysis: ScriptAnalysis) -> Self {
+        let mut caps = MonitorCapabilities::empty();
+        if analysis.accessed_variables.iter().any(|var| var.starts_with("tx.")) {
+            caps |= MonitorCapabilities::TX;
+        }
+        if analysis.accesses_log_variable {
+            caps |= MonitorCapabilities::LOG;
+        }
+        if analysis
+            .accessed_variables
+            .iter()
+            .any(|var| var == "decoded_call" || var.starts_with("decoded_call."))
+        {
+            caps |= MonitorCapabilities::CALL;
+        }
+        if caps.is_empty() {
+            caps = MonitorCapabilities::TX;
+        }
+
+        Self { monitor: Arc::new(monitor), caps, analysis }
+    }
 }
 
 bitflags! {
@@ -135,43 +154,44 @@ impl MonitorManager {
 
         tracing::debug!("Found {} active monitors", active_monitors.len());
 
-        let (classified, failed): (Vec<_>, Vec<_>) = active_monitors
+        let classified_monitors: Vec<ClassifiedMonitor> = active_monitors
             .into_iter()
-            .map(|m| Self::classify_monitor(compiler, m))
-            .partition(Result::is_ok);
+            .filter_map(|monitor| match compiler.analyze_script(&monitor.filter_script) {
+                Ok(analysis) => Some(ClassifiedMonitor::new(monitor, analysis)),
+                Err(error) => {
+                    tracing::error!(
+                        monitor = %monitor.name,
+                        %error,
+                        "Monitor skipped: script analysis failed"
+                    );
+                    None
+                }
+            })
+            .collect();
 
-        let classified_monitors =
-            classified.into_iter().map(Result::unwrap).collect::<Vec<(ClassifiedMonitor, bool)>>();
-
-        if !failed.is_empty() {
-            tracing::warn!(
-                count = failed.len(),
-                "Failed to classify {} monitors due to script analysis errors.",
-                failed.len()
-            );
-        }
-
-        let requires_receipts = classified_monitors.iter().any(|(_, needs_receipt)| *needs_receipt);
+        let receipt_paths = get_valid_receipt_rhai_paths();
+        let requires_receipts = classified_monitors
+            .iter()
+            .any(|cm| !cm.analysis.accessed_variables.is_disjoint(&receipt_paths));
 
         // Build interest registry by borrowing from classified_monitors
-        let monitors_for_registry: Vec<&ClassifiedMonitor> =
-            classified_monitors.iter().map(|(cm, _)| cm).collect();
+        let monitors_for_registry: Vec<&ClassifiedMonitor> = classified_monitors.iter().collect();
         let interest_registry =
             Arc::new(Self::build_interest_registry(&monitors_for_registry, abi_service));
 
         let has_transaction_only_monitors =
-            classified_monitors.iter().any(|(cm, _)| cm.caps == MonitorCapabilities::TX);
+            classified_monitors.iter().any(|cm| cm.caps == MonitorCapabilities::TX);
 
         let mut monitors_by_id = HashMap::new();
         let mut tx_aware_monitors = Vec::new();
         let mut log_aware_monitors = Vec::new();
 
         // Consume classified_monitors to avoid cloning
-        for (cm, _) in classified_monitors {
+        for cm in classified_monitors {
             let monitor_id = cm.monitor.id;
 
-            let is_tx_aware = cm.caps.contains(MonitorCapabilities::TX)
-                || cm.caps.contains(MonitorCapabilities::CALL);
+            let is_tx_aware =
+                cm.caps.intersects(MonitorCapabilities::TX | MonitorCapabilities::CALL);
             let is_log_aware = cm.caps.contains(MonitorCapabilities::LOG);
 
             if is_tx_aware {
@@ -179,10 +199,6 @@ impl MonitorManager {
             }
             if is_log_aware {
                 log_aware_monitors.push(monitor_id);
-            }
-            // Handle monitors like `true` which have empty caps
-            if !is_tx_aware && !is_log_aware {
-                tx_aware_monitors.push(monitor_id);
             }
 
             // Move cm into the HashMap instead of cloning
@@ -204,59 +220,6 @@ impl MonitorManager {
             interest_registry,
             has_transaction_only_monitors,
         }
-    }
-
-    /// Classifies a single monitor by analyzing its script and determining its
-    /// capabilities.
-    /// Returns the classified monitor and a flag indicating if it requires
-    /// receipts.
-    fn classify_monitor(
-        compiler: &Arc<RhaiCompiler>,
-        monitor: Monitor,
-    ) -> Result<(ClassifiedMonitor, bool), Box<dyn std::error::Error>> {
-        // Analyze the filter script
-        let analysis = compiler.analyze_script(&monitor.filter_script)?;
-
-        // Receipt-specific fields that are only available from transaction receipts
-        let receipt_fields: HashSet<String> =
-            [TX_GAS_USED.to_string(), TX_STATUS.to_string(), TX_EFFECTIVE_GAS_PRICE.to_string()]
-                .into_iter()
-                .collect();
-
-        let needs_receipt =
-            analysis.accessed_variables.iter().any(|v| receipt_fields.contains(v.as_str()));
-
-        // Determine capabilities based on accessed variables
-        let mut caps = MonitorCapabilities::empty();
-
-        // Check if any tx fields are accessed
-        if analysis.accessed_variables.iter().any(|var| var.starts_with("tx.")) {
-            caps |= MonitorCapabilities::TX;
-        }
-
-        // Check if any log fields are accessed
-        if analysis.accesses_log_variable {
-            caps |= MonitorCapabilities::LOG;
-        }
-
-        // Check if any decoded_call fields are accessed
-        if analysis
-            .accessed_variables
-            .iter()
-            .any(|var| var.starts_with("decoded_call.") || var == "decoded_call")
-        {
-            caps |= MonitorCapabilities::CALL;
-        }
-
-        // If a script doesn't access any specific context, it's treated as a
-        // transaction-level monitor by default.
-        if caps.is_empty() {
-            caps = MonitorCapabilities::TX;
-        }
-
-        let cm = ClassifiedMonitor { monitor: Arc::new(monitor), caps, analysis };
-
-        Ok((cm, needs_receipt))
     }
 
     /// Builds the InterestRegistry from the classified monitors.
@@ -374,6 +337,7 @@ mod tests {
         );
         assert_eq!(get_caps(8), MonitorCapabilities::TX);
         assert_eq!(get_caps(9), MonitorCapabilities::CALL);
+        assert!(!snapshot.requires_receipts);
     }
 
     #[test]
@@ -390,6 +354,22 @@ mod tests {
         let snapshot = manager.load();
 
         assert!(snapshot.requires_receipts);
+    }
+
+    #[test]
+    fn test_organize_assets_skips_monitors_with_unparseable_scripts() {
+        let (compiler, abi_service) = setup();
+
+        let monitors = vec![
+            MonitorBuilder::new().id(1).filter_script("tx.value >").build(),
+            MonitorBuilder::new().id(2).filter_script("tx.value > 100").build(),
+        ];
+
+        let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
+
+        assert_eq!(snapshot.monitors_by_id.keys().copied().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(snapshot.tx_aware_monitors, vec![2]);
+        assert!(snapshot.log_aware_monitors.is_empty());
     }
 
     #[test]

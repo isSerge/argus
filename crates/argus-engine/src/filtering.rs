@@ -1376,11 +1376,12 @@ mod tests {
             let tx_match =
                 matches.iter().find(|m| m.monitor_id == 1).expect("tx-only monitor matches");
             assert_eq!(tx_match.decoded_call.as_ref().unwrap()["name"], "transfer");
+            assert_eq!(engine.abi_service.decode_attempts(), 1);
         }
     }
 
     #[test]
-    fn test_log_match_carries_decoded_call_from_tx_aware_sibling() {
+    fn test_log_match_carries_decoded_call_without_any_call_monitor() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
@@ -1392,14 +1393,7 @@ mod tests {
             .filter_script(r#"log.name == "Transfer""#)
             .actions(vec!["test-action".to_string()])
             .build();
-        let call_monitor = MonitorBuilder::new()
-            .id(2)
-            .address(&address)
-            .abi_name("erc20")
-            .filter_script(r#"decoded_call.name == "transfer""#)
-            .actions(vec!["test-action".to_string()])
-            .build();
-        let engine = setup_engine_with_monitors(vec![log_monitor, call_monitor], abi_service);
+        let engine = setup_engine_with_monitors(vec![log_monitor], abi_service);
 
         let tx = TransactionBuilder::new()
             .to(Some(CONTRACT_ADDRESS))
@@ -1417,6 +1411,7 @@ mod tests {
         let log_match =
             matches.iter().find(|m| m.monitor_id == 1).expect("log-only monitor matches");
         assert_eq!(log_match.decoded_call.as_ref().unwrap()["name"], "transfer");
+        assert_eq!(engine.abi_service.decode_attempts(), 1);
     }
 
     #[test]

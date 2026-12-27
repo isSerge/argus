@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use argus_core::{
-    models::{NetworkId, monitor::MonitorConfig},
+    models::monitor::MonitorConfig,
     persistence::{error::PersistenceError, traits::AppRepository},
 };
 use thiserror::Error;
@@ -20,21 +20,17 @@ pub enum MonitorPersistenceValidationError {
     NameConflict(String),
 }
 
-/// Network is checked before the name-uniqueness query; the remaining
-/// [`MonitorValidator`] rules run after.
+/// Validates a monitor for persistence: network, then name uniqueness against
+/// the store, then every [`MonitorValidator`] rule — so a wrong-network monitor
+/// costs no query.
 pub struct MonitorPersistenceValidator {
     repo: Arc<dyn AppRepository>,
-    network_id: NetworkId,
     monitor_validator: Arc<MonitorValidator>,
 }
 
 impl MonitorPersistenceValidator {
-    pub fn new(
-        repo: Arc<dyn AppRepository>,
-        network_id: &NetworkId,
-        monitor_validator: Arc<MonitorValidator>,
-    ) -> Self {
-        Self { repo, network_id: network_id.clone(), monitor_validator }
+    pub fn new(repo: Arc<dyn AppRepository>, monitor_validator: Arc<MonitorValidator>) -> Self {
+        Self { repo, monitor_validator }
     }
 
     pub async fn validate_for_create(
@@ -43,7 +39,7 @@ impl MonitorPersistenceValidator {
     ) -> Result<(), MonitorPersistenceValidationError> {
         self.monitor_validator.validate_network(monitor)?;
 
-        let existing_monitors = self.repo.get_monitors(&self.network_id).await?;
+        let existing_monitors = self.repo.get_monitors(self.monitor_validator.network_id()).await?;
         if existing_monitors.iter().any(|m| m.name == monitor.name) {
             return Err(MonitorPersistenceValidationError::NameConflict(monitor.name.clone()));
         }
@@ -62,7 +58,7 @@ impl MonitorPersistenceValidator {
     ) -> Result<(), MonitorPersistenceValidationError> {
         self.monitor_validator.validate_network(monitor)?;
 
-        let existing_monitors = self.repo.get_monitors(&self.network_id).await?;
+        let existing_monitors = self.repo.get_monitors(self.monitor_validator.network_id()).await?;
         if let Some(existing) = existing_monitors.iter().find(|m| m.name == monitor.name)
             && existing.id.to_string() != monitor_id
         {
@@ -79,7 +75,8 @@ impl MonitorPersistenceValidator {
 mod tests {
     use alloy::primitives::Address;
     use argus_core::{
-        models::monitor::MonitorStatus, persistence::traits::MockAppRepository,
+        models::{NetworkId, monitor::MonitorStatus},
+        persistence::traits::MockAppRepository,
         test_utils::MonitorBuilder,
     };
 
@@ -96,11 +93,8 @@ mod tests {
 
         let monitor_validator = create_monitor_validator(&[], None).await;
 
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(monitor_validator),
-        );
+        let validator =
+            MonitorPersistenceValidator::new(Arc::new(repo), Arc::new(monitor_validator));
 
         let monitor = MonitorConfig {
             name: "Test Monitor".into(),
@@ -127,7 +121,6 @@ mod tests {
         // pinning rejection before any query.
         let validator = MonitorPersistenceValidator::new(
             Arc::new(MockAppRepository::new()),
-            &NetworkId::default(),
             Arc::new(create_monitor_validator(&[], None).await),
         );
         let monitor = MonitorConfig {
@@ -144,8 +137,9 @@ mod tests {
             matches!(
                 result,
                 Err(MonitorPersistenceValidationError::Validation(
-                    MonitorValidationError::InvalidNetwork { .. }
-                ))
+                    MonitorValidationError::InvalidNetwork { expected_network, actual_network, .. }
+                )) if expected_network == NetworkId::default()
+                    && actual_network == NetworkId::from("not-testnet")
             )
         }
 
@@ -168,11 +162,8 @@ mod tests {
 
         let monitor_validator = create_monitor_validator(&[], None).await;
 
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(monitor_validator),
-        );
+        let validator =
+            MonitorPersistenceValidator::new(Arc::new(repo), Arc::new(monitor_validator));
 
         let monitor = MonitorConfig {
             name: MONITOR_NAME.into(),
@@ -204,11 +195,8 @@ mod tests {
             .returning(move |_| Ok(vec![existing.clone()]));
 
         let monitor_validator = create_monitor_validator(&[], None).await;
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(monitor_validator),
-        );
+        let validator =
+            MonitorPersistenceValidator::new(Arc::new(repo), Arc::new(monitor_validator));
 
         let monitor_id = "1".to_string();
         let monitor = MonitorConfig {
@@ -237,11 +225,8 @@ mod tests {
             .returning(move |_| Ok(vec![existing.clone()]));
 
         let monitor_validator = create_monitor_validator(&[], None).await;
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(monitor_validator),
-        );
+        let validator =
+            MonitorPersistenceValidator::new(Arc::new(repo), Arc::new(monitor_validator));
 
         let monitor_id = "1".to_string();
         let monitor = MonitorConfig {
@@ -272,11 +257,8 @@ mod tests {
             .returning(move |_| Ok(vec![m1.clone(), m2.clone()]));
 
         let monitor_validator = create_monitor_validator(&[], None).await;
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(monitor_validator),
-        );
+        let validator =
+            MonitorPersistenceValidator::new(Arc::new(repo), Arc::new(monitor_validator));
 
         let monitor1_id = "1".to_string();
         let updated = MonitorConfig {
@@ -303,11 +285,8 @@ mod tests {
             .returning(move |_| Ok(vec![]));
 
         let monitor_validator = create_monitor_validator(&[], None).await;
-        let validator = MonitorPersistenceValidator::new(
-            Arc::new(repo),
-            &NetworkId::default(),
-            Arc::new(monitor_validator),
-        );
+        let validator =
+            MonitorPersistenceValidator::new(Arc::new(repo), Arc::new(monitor_validator));
 
         let monitor = MonitorConfig {
             name: "monitor".into(),

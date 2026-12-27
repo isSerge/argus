@@ -228,6 +228,10 @@ impl MonitorValidator {
         Ok(())
     }
 
+    pub(crate) fn network_id(&self) -> &NetworkId {
+        &self.network_id
+    }
+
     /// Validates the monitor's script.
     fn validate_script(
         &self,

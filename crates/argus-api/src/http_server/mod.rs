@@ -86,13 +86,8 @@ pub async fn run_server_from_config(
         panic!("`server.api_key` or `ARGUS_API_KEY` must be set to run the API server");
     }
 
-    // Create a shared persistence validator using the repo and provided business
-    // validator.
-    let monitor_persistence_validator = Arc::new(MonitorPersistenceValidator::new(
-        repo.clone(),
-        &config.network_id,
-        monitor_validator.clone(),
-    ));
+    let monitor_persistence_validator =
+        Arc::new(MonitorPersistenceValidator::new(repo.clone(), monitor_validator.clone()));
 
     let state = ApiState {
         config,

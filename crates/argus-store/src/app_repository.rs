@@ -31,8 +31,13 @@ fn parse_block_hash(s: &str) -> Result<B256, PersistenceError> {
 /// names it; any other error keeps its classification.
 fn monitor_write_error(e: sqlx::Error, abi_name: Option<String>) -> PersistenceError {
     match persistence_error(e) {
-        PersistenceError::ConstraintViolation { kind: ConstraintKind::ForeignKey, .. } => {
-            let abi_name = abi_name.expect("a foreign-key violation implies a non-null abi_name");
+        PersistenceError::ConstraintViolation { kind: ConstraintKind::ForeignKey, source } => {
+            let Some(abi_name) = abi_name else {
+                return PersistenceError::ConstraintViolation {
+                    kind: ConstraintKind::ForeignKey,
+                    source,
+                };
+            };
             tracing::warn!(abi_name, "Monitor write rejected: unknown ABI.");
             PersistenceError::UnknownAbi(abi_name)
         }
@@ -604,9 +609,10 @@ impl AppRepository for SqliteStateRepository {
     /// Deletes an ABI by its name.
     #[tracing::instrument(skip(self), level = "debug")]
     async fn delete_abi(&self, name: &str) -> Result<(), PersistenceError> {
-        // Bypasses `execute_query_with_error_handling`, which erases the error before it can be classified.
+        // Not via `execute_query_with_error_handling`: the in-use arm needs the open transaction for its
+        // names read, and the helper would log that verdict as a database failure.
         let mut tx = self.pool.begin().await.map_err(persistence_error)?;
-        // Committed only in the `Ok` arm; every `Err` path drops the open transaction and sqlx rolls it back.
+        // Committed only when a row was deleted; every other path drops the open tx and sqlx rolls it back.
         match sqlx::query!("DELETE FROM abis WHERE name = ?", name).execute(&mut *tx).await {
             Ok(deleted) if deleted.rows_affected() == 0 => {
                 tracing::warn!(name, "ABI not found for deletion.");

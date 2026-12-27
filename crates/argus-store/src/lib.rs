@@ -841,6 +841,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_monitors_abi_name_is_the_schema_only_foreign_key() {
+        let repo = setup_test_db().await;
+        // `query_as` not `query!`: no offline-cache entry for a pragma function.
+        let fks: Vec<(String, String)> = sqlx::query_as(
+            "SELECT f.\"table\", f.\"from\" FROM sqlite_master m \
+             JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' ORDER BY 1, 2",
+        )
+        .fetch_all(&repo.pool)
+        .await
+        .unwrap();
+        assert_eq!(fks, vec![("abis".to_string(), "abi_name".to_string())]);
+    }
+
+    #[tokio::test]
     async fn test_add_monitor_with_unknown_abi_is_typed_error_and_rolls_back() {
         let repo = setup_test_db().await;
         let network_id = NetworkId::from("ethereum");

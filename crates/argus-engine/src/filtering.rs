@@ -292,7 +292,17 @@ impl<'a> EvaluationContext<'a> {
     fn get_or_decode_call(&mut self, abi_service: &AbiService) -> Option<Arc<DecodedCall>> {
         self.decoded_call_cache
             .get_or_insert_with(|| {
-                abi_service.decode_function_input(&self.item.transaction.0).ok().map(Arc::new)
+                match abi_service.decode_function_input(&self.item.transaction.0) {
+                    Ok(call) => Some(Arc::new(call)),
+                    Err(e) => {
+                        tracing::debug!(
+                            error = %e,
+                            tx_hash = ?self.item.transaction.hash(),
+                            "Calldata did not decode"
+                        );
+                        None
+                    }
+                }
             })
             .clone()
     }

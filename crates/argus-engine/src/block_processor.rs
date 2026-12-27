@@ -480,22 +480,12 @@ mod tests {
     }
 
     // Tests for the process_block function
-    fn empty_monitor_snapshot() -> MonitorAssetState {
-        MonitorAssetState {
-            monitors_by_id: HashMap::new(),
-            log_aware_monitors: vec![],
-            tx_aware_monitors: vec![],
-            requires_receipts: false,
-            interest_registry: Arc::new(InterestRegistry::default()),
-            has_transaction_only_monitors: false,
-        }
-    }
 
     #[test]
     fn test_fast_path_processes_all_transactions() {
         // Arrange
-        let mut monitor_snapshot = empty_monitor_snapshot();
-        monitor_snapshot.has_transaction_only_monitors = true;
+        let monitor_snapshot =
+            MonitorAssetState { has_transaction_only_monitors: true, ..Default::default() };
 
         let tx1 = TransactionBuilder::new().build();
         let tx2 = TransactionBuilder::new().build();
@@ -518,7 +508,7 @@ mod tests {
                 calldata_addresses: Arc::new(HashSet::from([monitored_addr])),
                 ..Default::default()
             }),
-            ..empty_monitor_snapshot()
+            ..Default::default()
         };
 
         // Create transactions with unique hashes
@@ -562,7 +552,7 @@ mod tests {
     #[test]
     fn test_optimized_path_processes_nothing_when_no_matches() {
         // Arrange
-        let monitor_snapshot = empty_monitor_snapshot();
+        let monitor_snapshot = MonitorAssetState::default();
 
         let tx1 = TransactionBuilder::new().build();
         let tx2 = TransactionBuilder::new().build();
@@ -582,7 +572,7 @@ mod tests {
     #[test]
     fn test_process_block_with_no_transactions() {
         // Arrange
-        let monitor_snapshot = empty_monitor_snapshot();
+        let monitor_snapshot = MonitorAssetState::default();
         let block = BlockBuilder::new().number(100).build();
         let block_data = BlockData::from_raw_data(block, HashMap::new(), vec![]);
 

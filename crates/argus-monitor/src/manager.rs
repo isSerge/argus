@@ -78,6 +78,10 @@ pub struct MonitorAssetState {
     /// logs).
     pub log_aware_monitors: Vec<i64>,
 
+    /// IDs of `Active` monitors dropped from this snapshot because their
+    /// scripts failed to compile.
+    pub skipped: Vec<i64>,
+
     /// An optimized, fast-lookup registry for the BlockProcessor.
     pub interest_registry: Arc<InterestRegistry>,
 
@@ -154,15 +158,18 @@ impl MonitorManager {
 
         tracing::debug!("Found {} active monitors", active_monitors.len());
 
+        let mut skipped = Vec::new();
         let classified_monitors: Vec<ClassifiedMonitor> = active_monitors
             .into_iter()
             .filter_map(|monitor| match compiler.analyze_script(&monitor.filter_script) {
                 Ok(analysis) => Some(ClassifiedMonitor::new(monitor, analysis)),
                 Err(error) => {
+                    skipped.push(monitor.id);
                     tracing::error!(
-                        monitor = %monitor.name,
+                        monitor_id = monitor.id,
+                        monitor_name = %monitor.name,
                         %error,
-                        "Monitor skipped: script analysis failed"
+                        "Monitor skipped: script compilation failed"
                     );
                     None
                 }
@@ -216,6 +223,7 @@ impl MonitorManager {
             monitors_by_id,
             tx_aware_monitors,
             log_aware_monitors,
+            skipped,
             requires_receipts,
             interest_registry,
             has_transaction_only_monitors,
@@ -369,6 +377,7 @@ mod tests {
 
         assert_eq!(snapshot.monitors_by_id.keys().copied().collect::<Vec<_>>(), vec![2]);
         assert_eq!(snapshot.tx_aware_monitors, vec![2]);
+        assert_eq!(snapshot.skipped, vec![1]);
         assert!(snapshot.log_aware_monitors.is_empty());
     }
 

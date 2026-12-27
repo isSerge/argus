@@ -20,7 +20,7 @@ pub struct ClassifiedMonitor {
     /// The original monitor definition.
     pub monitor: Arc<Monitor>,
     /// The capabilities of this monitor based on its script analysis.
-    pub caps: MonitorCapabilities,
+    pub(crate) caps: MonitorCapabilities,
     /// The detailed analysis of the monitor's filter script.
     pub analysis: ScriptAnalysis,
 }
@@ -44,6 +44,10 @@ impl ClassifiedMonitor {
         }
 
         Self { monitor: Arc::new(monitor), caps, analysis }
+    }
+
+    pub fn caps(&self) -> MonitorCapabilities {
+        self.caps
     }
 }
 

@@ -434,7 +434,7 @@ impl RhaiFilteringEngine {
                 if !scope_initialized {
                     scope.push_constant("tx", context.get_tx_map());
 
-                    let decoded_call = context.decoded_call_for(&self.abi_service, cm.caps);
+                    let decoded_call = context.decoded_call_for(&self.abi_service, cm.caps());
                     scope.push_constant("decoded_call", CallProxy(decoded_call));
                     base_len = scope.len();
                     scope_initialized = true;
@@ -493,7 +493,7 @@ impl RhaiFilteringEngine {
             // Use the pre-compiled AST stored on ClassifiedMonitor.
             let ast = &cm.analysis.ast;
 
-            let decoded_call = context.decoded_call_for(&self.abi_service, cm.caps);
+            let decoded_call = context.decoded_call_for(&self.abi_service, cm.caps());
 
             scope.push("log", LogProxy(None));
             scope.push("decoded_call", CallProxy(decoded_call));

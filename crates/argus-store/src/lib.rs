@@ -24,7 +24,8 @@ impl SqliteStateRepository {
         let options = SqliteConnectOptions::from_str(database_url)
             .map_err(|e| PersistenceError::InvalidInput(e.to_string()))?
             .create_if_missing(true)
-            // sqlx's default (sqlx-sqlite 0.8.6, options/mod.rs:185); delete_abi's in-use verdict is this constraint.
+            // sqlx's default (sqlx-sqlite 0.8.6, options/mod.rs:185): enforces `monitors.abi_name → abis.name`,
+            // the schema's only foreign key.
             .foreign_keys(true);
         let pool = SqlitePool::connect_with(options).await.map_err(|e| {
             PersistenceError::OperationFailed(format!("Failed to connect to database: {}", e))
@@ -800,6 +801,43 @@ mod tests {
             repo.delete_abi("ERC20").await,
             Err(PersistenceError::OperationFailed(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_without_fk_enforcement_deletes_in_use_abi() {
+        // Mirror setup_test_db()'s URL/options but build the pool with the pragma off;
+        // `new` would force `.foreign_keys(true)`.
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(false)
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        let repo = SqliteStateRepository { pool };
+        repo.run_migrations().await.unwrap();
+
+        let network_id = NetworkId::from("ethereum");
+        repo.create_abi("ERC20", "[]").await.unwrap();
+        repo.add_monitors(
+            &network_id,
+            vec![MonitorConfig::from_config(
+                "ERC20 Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1234567890123456789012345678901234567890".to_string()),
+                Some("ERC20".to_string()),
+                "true".to_string(),
+                vec![],
+            )],
+        )
+        .await
+        .unwrap();
+
+        // Nothing blocks this: a pre-check would answer AbiInUse here, so Ok proves the verdict is the FK alone.
+        repo.delete_abi("ERC20").await.unwrap();
+        assert!(repo.get_abi("ERC20").await.unwrap().is_none());
+
+        // The referencing row survived, so the delete really ran unenforced (setup achieved FK-off).
+        let monitors = repo.get_monitors(&network_id).await.unwrap();
+        assert_eq!(monitors.len(), 1);
     }
 
     #[tokio::test]

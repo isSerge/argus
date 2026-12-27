@@ -20,7 +20,8 @@ pub struct MonitorConfig {
     /// Blockchain network the monitor is associated with
     pub network: NetworkId,
 
-    /// `"all"` selects a global log monitor; otherwise a specific address.
+    /// Contract address, or `"all"` (any ASCII case) to match logs on every
+    /// contract (requires `abi_name`); `None` disables log and calldata decoding.
     #[serde(default)]
     pub address: Option<String>,
 
@@ -62,9 +63,7 @@ pub struct Monitor {
     /// The blockchain network this monitor is associated with (e.g., Ethereum)
     pub network: NetworkId,
 
-    /// The specific address this monitor is tracking.
-    /// If `None`, the monitor will be applied to all transactions (e.g., for
-    /// native token transfers).
+    /// Same semantics as [`MonitorConfig::address`].
     pub address: Option<String>,
 
     /// The name of the ABI (Application Binary Interface) for the contract

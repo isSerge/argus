@@ -39,9 +39,7 @@ impl InterestRegistryBuilder {
         }
 
         let monitor = &cm.monitor;
-        let is_global = monitor.address.as_deref().is_some_and(is_global_address);
-
-        if is_global {
+        if monitor.address.as_deref().is_some_and(is_global_address) {
             self.add_global_event_signature(cm, abi_service);
         } else if let Some(Ok(address)) = monitor.address.as_ref().map(|a| a.parse::<Address>()) {
             // --- Handle Address-Specific Monitors ---
@@ -79,7 +77,6 @@ impl InterestRegistryBuilder {
     }
 
     /// Adds global event signatures from a global monitor.
-    /// A global monitor is one that specifies "all" as its address.
     fn add_global_event_signature(
         &mut self,
         cm: &ClassifiedMonitor,

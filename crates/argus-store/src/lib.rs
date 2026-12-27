@@ -7,7 +7,7 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 pub mod app_repository;
 pub mod key_value_store;
 
-use argus_core::persistence::error::PersistenceError;
+use argus_core::persistence::error::{ConstraintKind, PersistenceError};
 
 /// A concrete implementation of the AppRepository using SQLite.
 pub struct SqliteStateRepository {
@@ -23,7 +23,10 @@ impl SqliteStateRepository {
     pub async fn new(database_url: &str) -> Result<Self, PersistenceError> {
         let options = SqliteConnectOptions::from_str(database_url)
             .map_err(|e| PersistenceError::InvalidInput(e.to_string()))?
-            .create_if_missing(true);
+            .create_if_missing(true)
+            // sqlx's default (sqlx-sqlite 0.8.6, options/mod.rs:185): enforces `monitors.abi_name → abis.name`,
+            // the schema's only foreign key.
+            .foreign_keys(true);
         let pool = SqlitePool::connect_with(options).await.map_err(|e| {
             PersistenceError::OperationFailed(format!("Failed to connect to database: {}", e))
         })?;
@@ -61,7 +64,7 @@ impl SqliteStateRepository {
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, pragma = %pragma, operation = %operation, "Failed to execute PRAGMA command.");
-                PersistenceError::OperationFailed(e.to_string())
+                persistence_error(e)
             })?;
         Ok(())
     }
@@ -93,24 +96,40 @@ impl SqliteStateRepository {
     }
 
     /// Helper to execute database queries with consistent error handling
-    async fn execute_query_with_error_handling<F, T, E>(
+    async fn execute_query_with_error_handling<F, T>(
         &self,
         operation: &str,
         query_fn: F,
     ) -> Result<T, PersistenceError>
     where
-        F: std::future::Future<Output = Result<T, E>>,
-        E: std::error::Error,
+        F: std::future::Future<Output = Result<T, sqlx::Error>>,
     {
         query_fn.await.map_err(|e| {
             tracing::error!(error = %e, operation = %operation, "Database operation failed.");
-            PersistenceError::OperationFailed(e.to_string())
+            persistence_error(e)
         })
+    }
+}
+
+/// Constraint hits keep their kind and the driver error as source; everything else is `OperationFailed`.
+pub(crate) fn persistence_error(e: sqlx::Error) -> PersistenceError {
+    let kind = match e.as_database_error().map(|db| db.kind()) {
+        Some(sqlx::error::ErrorKind::UniqueViolation) => Some(ConstraintKind::Unique),
+        Some(sqlx::error::ErrorKind::ForeignKeyViolation) => Some(ConstraintKind::ForeignKey),
+        Some(sqlx::error::ErrorKind::NotNullViolation) => Some(ConstraintKind::NotNull),
+        Some(sqlx::error::ErrorKind::CheckViolation) => Some(ConstraintKind::Check),
+        // `ErrorKind` is `#[non_exhaustive]`; `Other` and a missing database error are no constraint.
+        _ => None,
+    };
+    match kind {
+        Some(kind) => PersistenceError::ConstraintViolation { kind, source: Box::new(e) },
+        None => PersistenceError::OperationFailed(e.to_string()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
     use std::time::Duration;
 
     use alloy::primitives::{Address, B256, TxHash};
@@ -123,6 +142,7 @@ mod tests {
             monitor_match::{LogDetails, MonitorMatch},
             notification::NotificationMessage,
         },
+        persistence::error::ConstraintKind,
         persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
         test_utils::ActionBuilder,
     };
@@ -723,5 +743,220 @@ mod tests {
 
         let pending = repo.get_pending_outbox(100).await.unwrap();
         assert_eq!(pending.len(), 2, "distinct keys should both be kept");
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_blocked_by_referencing_monitor() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        repo.create_abi("ERC20", "[]").await.unwrap();
+        repo.add_monitors(
+            &network_id,
+            vec![MonitorConfig::from_config(
+                "ERC20 Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1234567890123456789012345678901234567890".to_string()),
+                Some("ERC20".to_string()),
+                "true".to_string(),
+                vec![],
+            )],
+        )
+        .await
+        .unwrap();
+
+        let result = repo.delete_abi("ERC20").await;
+        assert!(
+            matches!(
+                &result,
+                Err(PersistenceError::AbiInUse(monitors)) if monitors == &vec!["ERC20 Monitor".to_string()]
+            ),
+            "expected AbiInUse([\"ERC20 Monitor\"]), got {result:?}"
+        );
+        assert!(repo.get_abi("ERC20").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_succeeds_when_not_referenced() {
+        let repo = setup_test_db().await;
+
+        repo.create_abi("orphan", "[]").await.unwrap();
+
+        repo.delete_abi("orphan").await.unwrap();
+        assert!(repo.get_abi("orphan").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_missing_returns_not_found() {
+        let repo = setup_test_db().await;
+
+        assert!(matches!(repo.delete_abi("ghost").await, Err(PersistenceError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_on_closed_pool_is_operation_failed() {
+        let repo = setup_test_db().await;
+        repo.close().await;
+        assert!(matches!(
+            repo.delete_abi("ERC20").await,
+            Err(PersistenceError::OperationFailed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_delete_abi_without_fk_enforcement_deletes_in_use_abi() {
+        // Mirror setup_test_db()'s URL/options but build the pool with the pragma off;
+        // `new` would force `.foreign_keys(true)`.
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(false)
+            .create_if_missing(true);
+        let pool = SqlitePool::connect_with(options).await.unwrap();
+        let repo = SqliteStateRepository { pool };
+        repo.run_migrations().await.unwrap();
+
+        let network_id = NetworkId::from("ethereum");
+        repo.create_abi("ERC20", "[]").await.unwrap();
+        repo.add_monitors(
+            &network_id,
+            vec![MonitorConfig::from_config(
+                "ERC20 Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1234567890123456789012345678901234567890".to_string()),
+                Some("ERC20".to_string()),
+                "true".to_string(),
+                vec![],
+            )],
+        )
+        .await
+        .unwrap();
+
+        // Nothing blocks this: a pre-check would answer AbiInUse here, so Ok proves the verdict is the FK alone.
+        repo.delete_abi("ERC20").await.unwrap();
+        assert!(repo.get_abi("ERC20").await.unwrap().is_none());
+
+        // The referencing row survived, so the delete really ran unenforced (setup achieved FK-off).
+        let monitors = repo.get_monitors(&network_id).await.unwrap();
+        assert_eq!(monitors.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_monitors_abi_name_is_the_schema_only_foreign_key() {
+        let repo = setup_test_db().await;
+        // `query_as` not `query!`: no offline-cache entry for a pragma function.
+        let fks: Vec<(String, String)> = sqlx::query_as(
+            "SELECT f.\"table\", f.\"from\" FROM sqlite_master m \
+             JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' ORDER BY 1, 2",
+        )
+        .fetch_all(&repo.pool)
+        .await
+        .unwrap();
+        assert_eq!(fks, vec![("abis".to_string(), "abi_name".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn test_add_monitor_with_unknown_abi_is_typed_error_and_rolls_back() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        let result = repo
+            .add_monitors(
+                &network_id,
+                vec![MonitorConfig::from_config(
+                    "Missing ABI Monitor".to_string(),
+                    network_id.clone(),
+                    Some("0x1234567890123456789012345678901234567890".to_string()),
+                    Some("missing".to_string()),
+                    "true".to_string(),
+                    vec![],
+                )],
+            )
+            .await;
+        assert!(
+            matches!(&result, Err(PersistenceError::UnknownAbi(name)) if name == "missing"),
+            "expected UnknownAbi(\"missing\"), got {result:?}"
+        );
+
+        let monitors = repo.get_monitors(&network_id).await.unwrap();
+        assert!(monitors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_update_monitor_to_unknown_abi_is_typed_error_and_keeps_old_abi() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        repo.create_abi("erc20", "[]").await.unwrap();
+        repo.add_monitors(
+            &network_id,
+            vec![MonitorConfig::from_config(
+                "ERC20 Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1234567890123456789012345678901234567890".to_string()),
+                Some("erc20".to_string()),
+                "true".to_string(),
+                vec![],
+            )],
+        )
+        .await
+        .unwrap();
+        let monitor_id = repo.get_monitors(&network_id).await.unwrap()[0].id.to_string();
+
+        let retarget = MonitorConfig::from_config(
+            "ERC20 Monitor".to_string(),
+            network_id.clone(),
+            Some("0x1234567890123456789012345678901234567890".to_string()),
+            Some("missing".to_string()),
+            "true".to_string(),
+            vec![],
+        );
+        let result = repo.update_monitor(&network_id, &monitor_id, retarget).await;
+        assert!(
+            matches!(&result, Err(PersistenceError::UnknownAbi(name)) if name == "missing"),
+            "expected UnknownAbi(\"missing\"), got {result:?}"
+        );
+
+        let stored = repo.get_monitor_by_id(&network_id, &monitor_id).await.unwrap().unwrap();
+        assert_eq!(stored.abi_name, Some("erc20".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_add_monitors_duplicate_name_is_unique_violation() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        repo.create_abi("test", "[]").await.unwrap();
+
+        let make_monitor = || {
+            MonitorConfig::from_config(
+                "Duplicate Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1111111111111111111111111111111111111111".to_string()),
+                Some("test".to_string()),
+                "true".to_string(),
+                vec![],
+            )
+        };
+
+        // The batch hits the `monitors(network, name)` unique index mid-transaction.
+        let result = repo.add_monitors(&network_id, vec![make_monitor(), make_monitor()]).await;
+        assert!(
+            matches!(
+                &result,
+                Err(PersistenceError::ConstraintViolation { kind: ConstraintKind::Unique, .. })
+            ),
+            "expected ConstraintViolation {{ kind: Unique }}, got {result:?}"
+        );
+        let err = result.unwrap_err();
+        let driver = err
+            .source()
+            .and_then(|s| s.downcast_ref::<sqlx::Error>())
+            .expect("sqlx error kept as source");
+        assert!(driver.to_string().contains("UNIQUE constraint failed"), "{driver}");
+        assert!(format!("{err}").contains("UNIQUE constraint failed"), "{err}");
+
+        // The batch rolled back with its transaction: even the first INSERT is gone.
+        let monitors = repo.get_monitors(&network_id).await.unwrap();
+        assert!(monitors.is_empty());
     }
 }

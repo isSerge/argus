@@ -11,7 +11,7 @@ use argus_core::{
         monitor::{Monitor, MonitorConfig, MonitorStatus},
     },
     persistence::{
-        error::PersistenceError,
+        error::{ConstraintKind, PersistenceError},
         traits::{AppRepository, OutboxItem, OutboxRepository},
     },
 };
@@ -19,12 +19,33 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite};
 
-use crate::SqliteStateRepository;
+use crate::{SqliteStateRepository, persistence_error};
 
 fn parse_block_hash(s: &str) -> Result<B256, PersistenceError> {
     s.strip_prefix("0x").unwrap_or(s).parse::<B256>().map_err(|error| {
         PersistenceError::OperationFailed(format!("invalid persisted block hash: {error}"))
     })
+}
+
+/// A foreign-key hit on a monitor row is its `abi_name` (the schema's only foreign key), so the verdict
+/// names it; any other error keeps its classification.
+fn monitor_write_error(e: sqlx::Error, abi_name: Option<String>) -> PersistenceError {
+    match persistence_error(e) {
+        PersistenceError::ConstraintViolation { kind: ConstraintKind::ForeignKey, source } => {
+            let Some(abi_name) = abi_name else {
+                return PersistenceError::ConstraintViolation {
+                    kind: ConstraintKind::ForeignKey,
+                    source,
+                };
+            };
+            tracing::warn!(abi_name, "Monitor write rejected: unknown ABI.");
+            PersistenceError::UnknownAbi(abi_name)
+        }
+        other => {
+            tracing::error!(error = %other, operation = "monitor write", "Database operation failed.");
+            other
+        }
+    }
 }
 
 // Helper struct for mapping from the database row
@@ -393,11 +414,7 @@ impl AppRepository for SqliteStateRepository {
         }
 
         // Insert monitors in a transaction for atomicity
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+        let mut tx = self.pool.begin().await.map_err(persistence_error)?;
 
         for monitor in monitors {
             let actions_str = serde_json::to_string(&monitor.actions)
@@ -418,10 +435,10 @@ impl AppRepository for SqliteStateRepository {
             )
             .execute(&mut *tx)
             .await
-            .map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+            .map_err(|e| monitor_write_error(e, monitor.abi_name.clone()))?;
         }
 
-        tx.commit().await.map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+        tx.commit().await.map_err(persistence_error)?;
 
         tracing::info!(network_id = %network_id, "Monitors added successfully.");
         Ok(())
@@ -480,11 +497,9 @@ impl AppRepository for SqliteStateRepository {
         let actions_json = serde_json::to_string(&monitor.actions)
             .map_err(|e| PersistenceError::SerializationError(e.to_string()))?;
 
-        let result = self
-            .execute_query_with_error_handling(
-                "update monitor",
-                sqlx::query!(
-                    r#"
+        let abi_name = monitor.abi_name.clone();
+        let result = sqlx::query!(
+            r#"
                 UPDATE monitors 
                 SET 
                     address = ?, 
@@ -493,16 +508,16 @@ impl AppRepository for SqliteStateRepository {
                     actions = ?
                 WHERE network = ? AND monitor_id = ?
                 "#,
-                    monitor.address,
-                    monitor.abi_name,
-                    monitor.filter_script,
-                    actions_json,
-                    network_id,
-                    monitor_id,
-                )
-                .execute(&self.pool),
-            )
-            .await?;
+            monitor.address,
+            monitor.abi_name,
+            monitor.filter_script,
+            actions_json,
+            network_id,
+            monitor_id,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| monitor_write_error(e, abi_name))?;
 
         if result.rows_affected() == 0 {
             tracing::warn!(network_id = %network_id, monitor_id = %monitor_id, "Monitor not found for update.");
@@ -594,41 +609,47 @@ impl AppRepository for SqliteStateRepository {
     /// Deletes an ABI by its name.
     #[tracing::instrument(skip(self), level = "debug")]
     async fn delete_abi(&self, name: &str) -> Result<(), PersistenceError> {
-        // Check if any monitors are using this ABI and get their names
-        let monitors_using_abi = self
-            .execute_query_with_error_handling(
-                "check monitors using abi",
-                sqlx::query!("SELECT name FROM monitors WHERE abi_name = ?", name)
-                    .fetch_all(&self.pool),
-            )
-            .await?
-            .into_iter()
-            .map(|row| row.name)
-            .collect::<Vec<_>>();
-
-        if !monitors_using_abi.is_empty() {
-            tracing::warn!(
-                name,
-                monitors = ?monitors_using_abi,
-                "ABI deletion blocked: ABI in use."
-            );
-            return Err(PersistenceError::AbiInUse(monitors_using_abi));
+        // Not via `execute_query_with_error_handling`: the in-use arm needs the open transaction for its
+        // names read, and the helper would log that verdict as a database failure.
+        let mut tx = self.pool.begin().await.map_err(persistence_error)?;
+        // Committed only when a row was deleted; every other path drops the open tx and sqlx rolls it back.
+        match sqlx::query!("DELETE FROM abis WHERE name = ?", name).execute(&mut *tx).await {
+            Ok(deleted) if deleted.rows_affected() == 0 => {
+                tracing::warn!(name, "ABI not found for deletion.");
+                Err(PersistenceError::NotFound)
+            }
+            Ok(_) => {
+                tx.commit().await.map_err(persistence_error)?;
+                tracing::info!(name, "ABI deleted successfully.");
+                Ok(())
+            }
+            Err(e) => Err(match persistence_error(e) {
+                PersistenceError::ConstraintViolation {
+                    kind: ConstraintKind::ForeignKey,
+                    source,
+                } => {
+                    // Runs inside the still-open transaction, so this read sees the same monitors
+                    // that blocked the delete.
+                    tracing::debug!(error = %source, name, "Foreign key rejected ABI deletion.");
+                    let monitors = self
+                        .execute_query_with_error_handling(
+                            "check monitors using abi",
+                            sqlx::query!("SELECT name FROM monitors WHERE abi_name = ?", name)
+                                .fetch_all(&mut *tx),
+                        )
+                        .await?
+                        .into_iter()
+                        .map(|row| row.name)
+                        .collect::<Vec<_>>();
+                    tracing::warn!(name, monitors = ?monitors, "ABI deletion blocked: ABI in use.");
+                    PersistenceError::AbiInUse(monitors)
+                }
+                classified => {
+                    tracing::error!(error = %classified, operation = "delete abi", "Database operation failed.");
+                    classified
+                }
+            }),
         }
-
-        let result = self
-            .execute_query_with_error_handling(
-                "delete abi",
-                sqlx::query!("DELETE FROM abis WHERE name = ?", name).execute(&self.pool),
-            )
-            .await?;
-
-        if result.rows_affected() == 0 {
-            tracing::warn!(name, "ABI not found for deletion.");
-            return Err(PersistenceError::NotFound);
-        }
-
-        tracing::info!(name, "ABI deleted successfully.");
-        Ok(())
     }
 
     /// Retrieves all ABIs as a vector of (name, abi_json_string) tuples.
@@ -960,11 +981,7 @@ impl OutboxRepository for SqliteStateRepository {
 
         // Use a transaction to ensure atomicity and better performance for batch
         // inserts
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+        let mut tx = self.pool.begin().await.map_err(persistence_error)?;
 
         for chunk in items.chunks(SQLITE_MAX_VARIABLES / OUTBOX_INSERT_COLUMNS) {
             let mut serialized_items = Vec::with_capacity(chunk.len());
@@ -988,10 +1005,7 @@ impl OutboxRepository for SqliteStateRepository {
             );
 
             let query = query_builder.build();
-            let inserted = query
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+            let inserted = query.execute(&mut *tx).await.map_err(persistence_error)?;
 
             // Check how many rows were ignored due to the idempotency key constraint
             let ignored = chunk.len() as u64 - inserted.rows_affected();
@@ -1000,7 +1014,7 @@ impl OutboxRepository for SqliteStateRepository {
             }
         }
 
-        tx.commit().await.map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+        tx.commit().await.map_err(persistence_error)?;
 
         Ok(())
     }
@@ -1039,11 +1053,7 @@ impl OutboxRepository for SqliteStateRepository {
 
         // Use a transaction to ensure atomicity and better performance for batch
         // deletes
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+        let mut tx = self.pool.begin().await.map_err(persistence_error)?;
 
         for chunk in ids.chunks(SQLITE_MAX_VARIABLES) {
             let mut query_builder: QueryBuilder<Sqlite> =
@@ -1056,13 +1066,10 @@ impl OutboxRepository for SqliteStateRepository {
             separated.push_unseparated(")");
 
             let query = query_builder.build();
-            query
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+            query.execute(&mut *tx).await.map_err(persistence_error)?;
         }
 
-        tx.commit().await.map_err(|e| PersistenceError::OperationFailed(e.to_string()))?;
+        tx.commit().await.map_err(persistence_error)?;
 
         Ok(())
     }

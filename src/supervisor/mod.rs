@@ -27,91 +27,19 @@ use argus_api::http_server;
 use argus_core::{
     config::AppConfig,
     models::{BlockData, CorrelatedBlockData, monitor::Monitor, monitor_match::MonitorMatch},
-    persistence::{
-        error::PersistenceError,
-        traits::{AppRepository, KeyValueStore, OutboxRepository},
-    },
-    providers::traits::{DataSource, DataSourceError},
+    persistence::traits::{AppRepository, KeyValueStore, OutboxRepository},
+    providers::traits::DataSource,
 };
-use argus_dispatch::{ActionDispatcher, error::ActionDispatcherError};
+use argus_dispatch::ActionDispatcher;
 use argus_engine::{
     alert_manager::AlertManager, block_ingestor::BlockIngestor, block_processor::BlockProcessor,
     filtering::FilteringEngine, outbox_processor::OutboxProcessor,
 };
-use argus_monitor::{MonitorManager, MonitorValidationError, MonitorValidator};
-use argus_providers::rpc::ProviderError;
+use argus_monitor::{MonitorManager, MonitorValidator};
 use builder::SupervisorBuilder;
-use thiserror::Error;
 use tokio::{signal, sync::mpsc, task::JoinSet};
 
 use crate::context::AppMetrics;
-
-/// Represents the set of errors that can occur during the supervisor's
-/// operation.
-#[derive(Debug, Error)]
-pub enum SupervisorError {
-    /// A required configuration was not provided to the `SupervisorBuilder`.
-    #[error("Missing configuration for Supervisor")]
-    MissingConfig,
-
-    /// A state repository was not provided to the `SupervisorBuilder`.
-    #[error("Missing state repository for Supervisor")]
-    MissingStateRepository,
-
-    /// An app metrics was not provided to the `SupervisorBuilder`.
-    #[error("Missing app metrics for Supervisor")]
-    MissingAppMetrics,
-
-    /// An ABI service was not provided to the `SupervisorBuilder`.
-    #[error("Missing ABI service for Supervisor")]
-    MissingAbiService,
-
-    /// A notification service was not provided to the `SupervisorBuilder`.
-    #[error("Missing notification service for Supervisor")]
-    MissingNotificationService,
-
-    /// A data source was not provided to the `SupervisorBuilder`.
-    #[error("Missing data source for Supervisor")]
-    MissingDataSource,
-
-    /// An error occurred while trying to load monitors from the state
-    /// repository.
-    #[error("Failed to load monitors from state repository: {0}")]
-    MonitorLoadError(#[from] PersistenceError),
-
-    /// A critical error occurred in the data source during block fetching.
-    #[error("Data source error: {0}")]
-    DataSourceError(#[from] DataSourceError),
-
-    /// The channel for communicating with a downstream service was closed
-    /// unexpectedly.
-    #[error("Channel closed")]
-    ChannelClosed,
-
-    /// An error occurred during monitor validation.
-    #[error("Monitor validation error: {0}")]
-    MonitorValidationError(#[from] MonitorValidationError),
-
-    /// An error occurred due to an invalid configuration.
-    #[error("Invalid configuration: {0}")]
-    InvalidConfiguration(String),
-
-    /// A script compiler was not provided to the `SupervisorBuilder`.
-    #[error("Missing script compiler for Supervisor")]
-    MissingScriptCompiler,
-
-    /// An error occurred while trying to create a provider.
-    #[error("Provider creation failed: {0}")]
-    ProviderError(#[from] ProviderError),
-
-    /// A provider was not provided to the `SupervisorBuilder`.
-    #[error("Missing provider for Supervisor")]
-    MissingProvider,
-
-    /// An error occurred in the action dispatcher.
-    #[error("Action dispatcher error: {0}")]
-    ActionDispatcher(#[from] ActionDispatcherError),
-}
 
 /// Names every supervised task so a forced drain can say which ones straggled.
 type Roles = HashMap<tokio::task::Id, &'static str>;
@@ -140,6 +68,34 @@ fn panic_details(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, Str
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "non-string panic payload".to_string());
     (role, message)
+}
+
+/// Maps a joined task to the task-caused reason, cancelling on a death; `None` keeps the loop's base reason.
+fn task_exit(
+    joined: Option<Result<(tokio::task::Id, ()), tokio::task::JoinError>>,
+    roles: &Roles,
+    token: &tokio_util::sync::CancellationToken,
+) -> Option<ShutdownReason> {
+    match joined {
+        // Services return only once cancelled; an un-cancelled return is a death.
+        Some(Ok((id, ()))) if !token.is_cancelled() => {
+            let role = role(roles, id);
+            tracing::error!(
+                role,
+                "A supervised task returned before cancellation. Initiating shutdown."
+            );
+            token.cancel();
+            Some(ShutdownReason::TaskReturned(role))
+        }
+        Some(Ok(_)) => None,
+        Some(Err(e)) => {
+            let (role, message) = panic_details(roles, e);
+            tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
+            token.cancel();
+            Some(ShutdownReason::TaskFailed(role))
+        }
+        None => None,
+    }
 }
 
 /// Share of `shutdown_timeout` the drain may spend; cleanup gets the rest, so a straggler
@@ -236,6 +192,18 @@ impl Shutdown {
             }
         }
     }
+}
+
+/// Why the supervision loop stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum ShutdownReason {
+    /// Cancellation was requested externally (`SIGINT`/`SIGTERM`).
+    Signal,
+    /// A supervised task panicked; carries its role.
+    TaskFailed(&'static str),
+    /// A supervised task returned before cancellation; carries its role.
+    TaskReturned(&'static str),
 }
 
 /// The primary runtime manager for the application.
@@ -340,7 +308,9 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     ///    - Monitors the health of all spawned tasks via the `JoinSet`.
     /// 4. Upon shutdown, it joins the tasks and cleans up within one `shutdown_timeout` budget,
     ///    of which the drain may spend up to three quarters.
-    pub async fn run(mut self) -> Result<(), SupervisorError> {
+    ///
+    /// Returns why the supervision loop stopped.
+    pub async fn run(mut self) -> ShutdownReason {
         // Process signals are inputs to the supervision loop, not supervised services: a task
         // failure must not wait on a signal listener to drain.
         let signal_received = shutdown_signal();
@@ -461,28 +431,17 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         // This loop is now only responsible for monitoring task health and shutdown
         // signals.
 
+        // Overwritten only when a task, not the signal, ends the loop.
+        let mut reason = ShutdownReason::Signal;
+
         loop {
             tokio::select! {
-                joined = self.join_set.join_next_with_id() => match joined {
-                    Some(Ok((id, ()))) => {
-                        // Services return only once cancelled; an un-cancelled return is a death.
-                        if !self.cancellation_token.is_cancelled() {
-                            tracing::error!(
-                                role = role(&roles, id),
-                                "A supervised task returned before cancellation. Initiating shutdown."
-                            );
-                            self.cancellation_token.cancel();
-                        }
-                        break;
+                joined = self.join_set.join_next_with_id() => {
+                    if let Some(task_reason) = task_exit(joined, &roles, &self.cancellation_token) {
+                        reason = task_reason;
                     }
-                    Some(Err(e)) => {
-                        let (role, message) = panic_details(&roles, e);
-                        tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
-                        self.cancellation_token.cancel();
-                        break;
-                    }
-                    None => break,
-                },
+                    break;
+                }
                 _ = self.cancellation_token.cancelled() => {
                     // Cancellation requested externally, break the loop.
                     break;
@@ -566,8 +525,8 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             tracing::info!("Cleanup completed successfully.");
         }
 
-        tracing::info!("Supervisor shutdown complete.");
-        Ok(())
+        tracing::info!(?reason, "Supervisor shutdown complete.");
+        reason
     }
 
     /// Returns a new `SupervisorBuilder` instance.
@@ -726,5 +685,23 @@ mod tests {
                 ("literal", "ingestor exploded".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn task_exit_flags_only_an_uncancelled_return() {
+        let mut set = JoinSet::new();
+        let mut roles = Roles::new();
+        let token = tokio_util::sync::CancellationToken::new();
+
+        roles.insert(set.spawn(async {}).id(), "live");
+        assert_eq!(
+            task_exit(set.join_next_with_id().await, &roles, &token),
+            Some(ShutdownReason::TaskReturned("live"))
+        );
+        assert!(token.is_cancelled());
+
+        roles.insert(set.spawn(async {}).id(), "after cancel");
+        assert_eq!(task_exit(set.join_next_with_id().await, &roles, &token), None);
+        assert_eq!(task_exit(None, &roles, &token), None);
     }
 }

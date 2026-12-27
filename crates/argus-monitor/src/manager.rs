@@ -345,18 +345,18 @@ mod tests {
 
     #[test]
     fn test_organize_assets_requires_receipts() {
-        let (compiler, abi_service) = setup();
+        for path in get_valid_receipt_rhai_paths() {
+            let (compiler, abi_service) = setup();
 
-        let monitors = vec![
-            MonitorBuilder::new().id(1).filter_script("tx.gas_used > 1000").build(), /* requires receipts */
-            MonitorBuilder::new().id(2).filter_script("tx.value > 100").build(),
-        ];
+            let monitors = vec![
+                MonitorBuilder::new().id(1).filter_script(&format!("{path} > 0")).build(),
+                MonitorBuilder::new().id(2).filter_script("tx.value > 100").build(),
+            ];
 
-        let manager = MonitorManager::new(monitors, compiler, abi_service);
+            let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
 
-        let snapshot = manager.load();
-
-        assert!(snapshot.requires_receipts);
+            assert!(snapshot.requires_receipts, "{path}");
+        }
     }
 
     #[test]

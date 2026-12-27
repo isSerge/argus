@@ -79,7 +79,8 @@ pub fn get_valid_tx_rhai_paths() -> HashSet<String> {
     .collect()
 }
 
-/// Returns a set of valid Rhai paths for receipt fields.
+/// The receipt-backed `tx.*` paths; read by `RhaiScriptValidator` (field
+/// validity, `requires_receipt`) and `MonitorAssetState::requires_receipts`.
 pub fn get_valid_receipt_rhai_paths() -> HashSet<String> {
     [KEY_TX_GAS_USED, KEY_TX_STATUS, KEY_TX_EFFECTIVE_GAS_PRICE]
         .iter()

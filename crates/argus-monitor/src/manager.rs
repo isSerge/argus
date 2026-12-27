@@ -36,11 +36,7 @@ impl ClassifiedMonitor {
         if analysis.accesses_log_variable {
             caps |= MonitorCapabilities::LOG;
         }
-        if analysis
-            .accessed_variables
-            .iter()
-            .any(|var| var == "decoded_call" || var.starts_with("decoded_call."))
-        {
+        if analysis.accesses_call_variable {
             caps |= MonitorCapabilities::CALL;
         }
         if caps.is_empty() {

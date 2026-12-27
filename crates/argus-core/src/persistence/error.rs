@@ -46,6 +46,7 @@ pub enum PersistenceError {
     #[error("ABI is in use by monitors: {0:?}")]
     AbiInUse(Vec<String>),
 
+    /// A monitor write named an ABI absent from `abis` at write time.
     #[error("Monitor references an unknown ABI: {0}")]
     UnknownAbi(String),
 }

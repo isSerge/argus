@@ -32,11 +32,14 @@ fn parse_block_hash(s: &str) -> Result<B256, PersistenceError> {
 fn monitor_write_error(e: sqlx::Error, abi_name: Option<String>) -> PersistenceError {
     match persistence_error(e) {
         PersistenceError::ConstraintViolation { kind: ConstraintKind::ForeignKey, .. } => {
-            PersistenceError::UnknownAbi(
-                abi_name.expect("a foreign-key violation implies a non-null abi_name"),
-            )
+            let abi_name = abi_name.expect("a foreign-key violation implies a non-null abi_name");
+            tracing::warn!(abi_name, "Monitor write rejected: unknown ABI.");
+            PersistenceError::UnknownAbi(abi_name)
         }
-        other => other,
+        other => {
+            tracing::error!(error = %other, operation = "monitor write", "Database operation failed.");
+            other
+        }
     }
 }
 
@@ -509,10 +512,7 @@ impl AppRepository for SqliteStateRepository {
         )
         .execute(&self.pool)
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, operation = "update monitor", "Database operation failed.");
-            monitor_write_error(e, abi_name)
-        })?;
+        .map_err(|e| monitor_write_error(e, abi_name))?;
 
         if result.rows_affected() == 0 {
             tracing::warn!(network_id = %network_id, monitor_id = %monitor_id, "Monitor not found for update.");

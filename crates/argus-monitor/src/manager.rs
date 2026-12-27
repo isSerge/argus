@@ -181,10 +181,8 @@ impl MonitorManager {
             .iter()
             .any(|cm| !cm.analysis.accessed_variables.is_disjoint(&receipt_paths));
 
-        // Build interest registry by borrowing from classified_monitors
-        let monitors_for_registry: Vec<&ClassifiedMonitor> = classified_monitors.iter().collect();
         let interest_registry =
-            Arc::new(Self::build_interest_registry(&monitors_for_registry, abi_service));
+            Arc::new(Self::build_interest_registry(&classified_monitors, abi_service));
 
         let has_transaction_only_monitors =
             classified_monitors.iter().any(|cm| cm.caps == MonitorCapabilities::TX);
@@ -230,11 +228,8 @@ impl MonitorManager {
         }
     }
 
-    /// Builds the InterestRegistry from the classified monitors.
-    /// This method analyzes each monitor's capabilities and ABI to
-    /// determine the addresses and event signatures of interest.
     fn build_interest_registry(
-        classified_monitors: &[&ClassifiedMonitor],
+        classified_monitors: &[ClassifiedMonitor],
         abi_service: &Arc<AbiService>,
     ) -> InterestRegistry {
         classified_monitors

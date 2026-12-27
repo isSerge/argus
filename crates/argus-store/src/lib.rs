@@ -841,6 +841,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_add_monitor_with_unknown_abi_is_typed_error_and_rolls_back() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        let result = repo
+            .add_monitors(
+                &network_id,
+                vec![MonitorConfig::from_config(
+                    "Missing ABI Monitor".to_string(),
+                    network_id.clone(),
+                    Some("0x1234567890123456789012345678901234567890".to_string()),
+                    Some("missing".to_string()),
+                    "true".to_string(),
+                    vec![],
+                )],
+            )
+            .await;
+        assert!(
+            matches!(&result, Err(PersistenceError::UnknownAbi(name)) if name == "missing"),
+            "expected UnknownAbi(\"missing\"), got {result:?}"
+        );
+
+        let monitors = repo.get_monitors(&network_id).await.unwrap();
+        assert!(monitors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_update_monitor_to_unknown_abi_is_typed_error_and_keeps_old_abi() {
+        let repo = setup_test_db().await;
+        let network_id = NetworkId::from("ethereum");
+
+        repo.create_abi("erc20", "[]").await.unwrap();
+        repo.add_monitors(
+            &network_id,
+            vec![MonitorConfig::from_config(
+                "ERC20 Monitor".to_string(),
+                network_id.clone(),
+                Some("0x1234567890123456789012345678901234567890".to_string()),
+                Some("erc20".to_string()),
+                "true".to_string(),
+                vec![],
+            )],
+        )
+        .await
+        .unwrap();
+        let monitor_id = repo.get_monitors(&network_id).await.unwrap()[0].id.to_string();
+
+        let retarget = MonitorConfig::from_config(
+            "ERC20 Monitor".to_string(),
+            network_id.clone(),
+            Some("0x1234567890123456789012345678901234567890".to_string()),
+            Some("missing".to_string()),
+            "true".to_string(),
+            vec![],
+        );
+        let result = repo.update_monitor(&network_id, &monitor_id, retarget).await;
+        assert!(
+            matches!(&result, Err(PersistenceError::UnknownAbi(name)) if name == "missing"),
+            "expected UnknownAbi(\"missing\"), got {result:?}"
+        );
+
+        let stored = repo.get_monitor_by_id(&network_id, &monitor_id).await.unwrap().unwrap();
+        assert_eq!(stored.abi_name, Some("erc20".to_string()));
+    }
+
+    #[tokio::test]
     async fn test_add_monitors_duplicate_name_is_unique_violation() {
         let repo = setup_test_db().await;
         let network_id = NetworkId::from("ethereum");

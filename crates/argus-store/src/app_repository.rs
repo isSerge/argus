@@ -27,6 +27,19 @@ fn parse_block_hash(s: &str) -> Result<B256, PersistenceError> {
     })
 }
 
+/// A foreign-key hit on a monitor row is its `abi_name` (the schema's only foreign key), so the verdict
+/// names it; any other error keeps its classification.
+fn monitor_write_error(e: sqlx::Error, abi_name: Option<String>) -> PersistenceError {
+    match persistence_error(e) {
+        PersistenceError::ConstraintViolation { kind: ConstraintKind::ForeignKey, .. } => {
+            PersistenceError::UnknownAbi(
+                abi_name.expect("a foreign-key violation implies a non-null abi_name"),
+            )
+        }
+        other => other,
+    }
+}
+
 // Helper struct for mapping from the database row
 #[derive(sqlx::FromRow)]
 struct MonitorRow {
@@ -414,7 +427,7 @@ impl AppRepository for SqliteStateRepository {
             )
             .execute(&mut *tx)
             .await
-            .map_err(persistence_error)?;
+            .map_err(|e| monitor_write_error(e, monitor.abi_name.clone()))?;
         }
 
         tx.commit().await.map_err(persistence_error)?;
@@ -476,11 +489,9 @@ impl AppRepository for SqliteStateRepository {
         let actions_json = serde_json::to_string(&monitor.actions)
             .map_err(|e| PersistenceError::SerializationError(e.to_string()))?;
 
-        let result = self
-            .execute_query_with_error_handling(
-                "update monitor",
-                sqlx::query!(
-                    r#"
+        let abi_name = monitor.abi_name.clone();
+        let result = sqlx::query!(
+            r#"
                 UPDATE monitors 
                 SET 
                     address = ?, 
@@ -489,16 +500,19 @@ impl AppRepository for SqliteStateRepository {
                     actions = ?
                 WHERE network = ? AND monitor_id = ?
                 "#,
-                    monitor.address,
-                    monitor.abi_name,
-                    monitor.filter_script,
-                    actions_json,
-                    network_id,
-                    monitor_id,
-                )
-                .execute(&self.pool),
-            )
-            .await?;
+            monitor.address,
+            monitor.abi_name,
+            monitor.filter_script,
+            actions_json,
+            network_id,
+            monitor_id,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, operation = "update monitor", "Database operation failed.");
+            monitor_write_error(e, abi_name)
+        })?;
 
         if result.rows_affected() == 0 {
             tracing::warn!(network_id = %network_id, monitor_id = %monitor_id, "Monitor not found for update.");

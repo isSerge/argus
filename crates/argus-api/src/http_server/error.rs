@@ -30,6 +30,9 @@ pub enum ApiError {
     /// Represents a conflict where an ABI is in use by monitors.
     AbiInUse(Vec<String>),
 
+    /// The unrecognized ABI name sent by the client; echoed in error responses.
+    UnknownAbi(String),
+
     /// Represents a generic internal server error.
     InternalServerError(String),
 }
@@ -43,6 +46,7 @@ impl From<PersistenceError> for ApiError {
         match err {
             PersistenceError::NotFound => ApiError::NotFound("Resource not found".to_string()),
             PersistenceError::AbiInUse(monitors) => ApiError::AbiInUse(monitors),
+            PersistenceError::UnknownAbi(name) => ApiError::UnknownAbi(name),
             _ => ApiError::InternalServerError(err.to_string()),
         }
     }
@@ -111,6 +115,13 @@ impl IntoResponse for ApiError {
                 json!({
                     "error": "ABI is in use and cannot be deleted.",
                     "monitors": monitors,
+                }),
+            ),
+            ApiError::UnknownAbi(name) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({
+                    "error": "Monitor references an unknown ABI.",
+                    "abi": name,
                 }),
             ),
         };
@@ -187,6 +198,11 @@ mod tests {
                 PersistenceError::AbiInUse(vec!["m".into()]),
                 StatusCode::CONFLICT,
                 json!({ "error": "ABI is in use and cannot be deleted.", "monitors": ["m"] }),
+            ),
+            (
+                PersistenceError::UnknownAbi("erc20".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": "Monitor references an unknown ABI.", "abi": "erc20" }),
             ),
             (
                 PersistenceError::OperationFailed("disk on fire".into()),

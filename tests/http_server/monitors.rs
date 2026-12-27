@@ -195,6 +195,52 @@ async fn create_monitor_endpoint_validates_input() {
 }
 
 #[tokio::test]
+async fn create_monitor_with_deleted_abi_returns_422_naming_the_abi() {
+    let repo = create_test_repo().await;
+    let server = TestServer::new(repo).await;
+
+    // The harness cannot seed the validator's ABI registry, so the delete below only clears
+    // the DB row; the write must be rejected on the `monitors.abi_name` foreign key alone.
+    let abi_json = serde_json::json!({ "name": "GhostABI", "abi": "[]" });
+    let resp =
+        server.post("/abis").await.bearer_auth("test-key").json(&abi_json).send().await.unwrap();
+    assert_eq!(resp.status(), 201, "Failed to create ABI");
+    let resp = server
+        .client
+        .delete(format!("http://{}{}", server.address, "/abis/GhostABI"))
+        .bearer_auth("test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204, "Failed to delete ABI");
+
+    // `filter_script` never touches `log`, so the validator does not resolve the ABI by name
+    // and the write reaches the store's foreign key.
+    let monitor_json = serde_json::json!({
+        "name": "Ghost ABI Monitor",
+        "network": "testnet",
+        "address": serde_json::Value::Null,
+        "abi_name": "GhostABI",
+        "filter_script": "true",
+        "actions": []
+    });
+    let resp = server
+        .post("/monitors")
+        .await
+        .bearer_auth("test-key")
+        .json(&monitor_json)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 422);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"], "Monitor references an unknown ABI.");
+    assert_eq!(body["abi"], "GhostABI");
+
+    server.cleanup();
+}
+
+#[tokio::test]
 async fn monitor_write_succeeds_when_supervisor_is_gone() {
     let repo = create_test_repo().await;
     let mut server = TestServer::new(repo.clone()).await;

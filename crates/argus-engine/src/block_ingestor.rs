@@ -29,6 +29,17 @@ use crate::{
 /// exists yet.
 const DEFAULT_BACKFILL_BLOCKS: u64 = 100;
 
+/// Re-read every ingestion cycle, so implementors answer for the current monitor set rather than a startup snapshot.
+pub trait ReceiptPolicy: Send + Sync {
+    fn requires_receipts(&self) -> bool;
+}
+
+impl<F: FilteringEngine + ?Sized> ReceiptPolicy for F {
+    fn requires_receipts(&self) -> bool {
+        self.requires_receipt_data()
+    }
+}
+
 /// The BlockIngestor service.
 ///
 /// This service runs a continuous loop to fetch new blocks from a `DataSource`,
@@ -37,7 +48,7 @@ const DEFAULT_BACKFILL_BLOCKS: u64 = 100;
 pub struct BlockIngestor<
     S: AppRepository + ?Sized,
     D: DataSource + ?Sized,
-    F: FilteringEngine + ?Sized,
+    R: ReceiptPolicy + ?Sized,
 > {
     /// Shared application configuration.
     config: Arc<AppConfig>,
@@ -47,8 +58,7 @@ pub struct BlockIngestor<
     app_metrics: AppMetrics,
     /// The data source for fetching new blockchain data.
     data_source: Arc<D>,
-    /// The filtering engine, used to check if receipt data is needed.
-    filtering: Arc<F>,
+    receipt_policy: Arc<R>,
     /// The sender for the raw block data channel.
     raw_blocks_tx: mpsc::Sender<BlockData>,
     /// A token used to signal a graceful shutdown.
@@ -66,8 +76,8 @@ pub struct BlockIngestor<
     calibrator: Mutex<BlockTimeCalibrator>,
 }
 
-impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Sized>
-    BlockIngestor<S, D, F>
+impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, R: ReceiptPolicy + ?Sized>
+    BlockIngestor<S, D, R>
 {
     /// Creates a new BlockIngestor instance.
     #[allow(clippy::too_many_arguments)]
@@ -76,7 +86,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
         state: Arc<S>,
         app_metrics: AppMetrics,
         data_source: Arc<D>,
-        filtering: Arc<F>,
+        receipt_policy: Arc<R>,
         raw_blocks_tx: mpsc::Sender<BlockData>,
         cancellation_token: CancellationToken,
     ) -> Self {
@@ -86,7 +96,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
             state,
             app_metrics,
             data_source,
-            filtering,
+            receipt_policy,
             raw_blocks_tx,
             cancellation_token,
             next_block: AtomicU64::new(0),
@@ -151,7 +161,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
     /// the safe head is reached, sending each chunk downstream.
     async fn ingest_blocks(&self) -> Result<(), DataSourceError> {
         let network_id = &self.config.network_id;
-        let needs_receipts = self.filtering.requires_receipt_data();
+        let needs_receipts = self.receipt_policy.requires_receipts();
         let last_processed_block = self.state.get_last_processed_block(network_id).await?;
         let current_block = self.data_source.get_current_block_number().await?;
         self.observe_block_time(current_block);

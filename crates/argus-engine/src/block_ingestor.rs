@@ -17,6 +17,8 @@ use argus_core::{
     providers::traits::{DataSource, DataSourceError},
 };
 use argus_providers::block_fetcher;
+#[cfg(test)]
+use mockall::automock;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +31,17 @@ use crate::{
 /// exists yet.
 const DEFAULT_BACKFILL_BLOCKS: u64 = 100;
 
+#[cfg_attr(test, automock)]
+pub trait ReceiptPolicy: Send + Sync {
+    fn requires_receipts(&self) -> bool;
+}
+
+impl<F: FilteringEngine + ?Sized> ReceiptPolicy for F {
+    fn requires_receipts(&self) -> bool {
+        self.requires_receipt_data()
+    }
+}
+
 /// The BlockIngestor service.
 ///
 /// This service runs a continuous loop to fetch new blocks from a `DataSource`,
@@ -37,7 +50,7 @@ const DEFAULT_BACKFILL_BLOCKS: u64 = 100;
 pub struct BlockIngestor<
     S: AppRepository + ?Sized,
     D: DataSource + ?Sized,
-    F: FilteringEngine + ?Sized,
+    R: ReceiptPolicy + ?Sized,
 > {
     /// Shared application configuration.
     config: Arc<AppConfig>,
@@ -47,8 +60,7 @@ pub struct BlockIngestor<
     app_metrics: AppMetrics,
     /// The data source for fetching new blockchain data.
     data_source: Arc<D>,
-    /// The filtering engine, used to check if receipt data is needed.
-    filtering: Arc<F>,
+    receipt_policy: Arc<R>,
     /// The sender for the raw block data channel.
     raw_blocks_tx: mpsc::Sender<BlockData>,
     /// A token used to signal a graceful shutdown.
@@ -66,8 +78,8 @@ pub struct BlockIngestor<
     calibrator: Mutex<BlockTimeCalibrator>,
 }
 
-impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Sized>
-    BlockIngestor<S, D, F>
+impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, R: ReceiptPolicy + ?Sized>
+    BlockIngestor<S, D, R>
 {
     /// Creates a new BlockIngestor instance.
     #[allow(clippy::too_many_arguments)]
@@ -76,7 +88,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
         state: Arc<S>,
         app_metrics: AppMetrics,
         data_source: Arc<D>,
-        filtering: Arc<F>,
+        receipt_policy: Arc<R>,
         raw_blocks_tx: mpsc::Sender<BlockData>,
         cancellation_token: CancellationToken,
     ) -> Self {
@@ -86,7 +98,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
             state,
             app_metrics,
             data_source,
-            filtering,
+            receipt_policy,
             raw_blocks_tx,
             cancellation_token,
             next_block: AtomicU64::new(0),
@@ -151,7 +163,7 @@ impl<S: AppRepository + ?Sized, D: DataSource + ?Sized, F: FilteringEngine + ?Si
     /// the safe head is reached, sending each chunk downstream.
     async fn ingest_blocks(&self) -> Result<(), DataSourceError> {
         let network_id = &self.config.network_id;
-        let needs_receipts = self.filtering.requires_receipt_data();
+        let needs_receipts = self.receipt_policy.requires_receipts();
         let last_processed_block = self.state.get_last_processed_block(network_id).await?;
         let current_block = self.data_source.get_current_block_number().await?;
         self.observe_block_time(current_block);
@@ -257,7 +269,6 @@ mod tests {
     use mockall::predicate::{always, eq};
 
     use super::*;
-    use crate::filtering::MockFilteringEngine;
 
     fn spawn_collector(mut rx: mpsc::Receiver<BlockData>) -> tokio::task::JoinHandle<Vec<u64>> {
         tokio::spawn(async move {
@@ -273,7 +284,7 @@ mod tests {
         config: Arc<AppConfig>,
         mock_state_repo: MockAppRepository,
         mock_data_source: MockDataSource,
-        mock_filtering_engine: MockFilteringEngine,
+        mock_receipt_policy: MockReceiptPolicy,
         app_metrics: AppMetrics,
     }
 
@@ -290,7 +301,7 @@ mod tests {
                 config,
                 mock_state_repo: MockAppRepository::new(),
                 mock_data_source: MockDataSource::new(),
-                mock_filtering_engine: MockFilteringEngine::new(),
+                mock_receipt_policy: MockReceiptPolicy::new(),
                 app_metrics: AppMetrics::default(),
             }
         }
@@ -299,13 +310,13 @@ mod tests {
             self,
             tx: mpsc::Sender<BlockData>,
             token: CancellationToken,
-        ) -> BlockIngestor<MockAppRepository, MockDataSource, MockFilteringEngine> {
+        ) -> BlockIngestor<MockAppRepository, MockDataSource, MockReceiptPolicy> {
             BlockIngestor::new(
                 self.config,
                 Arc::new(self.mock_state_repo),
                 self.app_metrics.clone(),
                 Arc::new(self.mock_data_source),
-                Arc::new(self.mock_filtering_engine),
+                Arc::new(self.mock_receipt_policy),
                 tx,
                 token,
             )
@@ -317,7 +328,7 @@ mod tests {
         let mut harness = TestHarness::new();
 
         // Set up the mocks in order they'll be called
-        harness.mock_filtering_engine.expect_requires_receipt_data().times(1).returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().times(1).returning(|| false);
 
         harness
             .mock_state_repo
@@ -350,7 +361,7 @@ mod tests {
     #[tokio::test]
     async fn test_ingest_blocks_skips_receipt_fetch_for_empty_block() {
         let mut harness = TestHarness::new();
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| true);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| true);
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(121)));
         harness.mock_data_source.expect_get_current_block_number().returning(|| Ok(123));
         // The batch will process block 122 (from 122 to 122) - empty block so no
@@ -380,7 +391,7 @@ mod tests {
         let mut expected_receipts = HashMap::new();
         expected_receipts.insert(tx_hash, receipt);
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| true);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| true);
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(121)));
         harness.mock_data_source.expect_get_current_block_number().returning(|| Ok(123));
         // The batch will process block 122 (from 122 to 122) - block with transaction
@@ -408,7 +419,7 @@ mod tests {
         // This test ensures that if `from_block` > `safe_to_block`, we fetch nothing.
         let mut harness = TestHarness::new();
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().times(1).returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().times(1).returning(|| false);
 
         // last processed is 121, next should be 122
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(121)));
@@ -429,7 +440,7 @@ mod tests {
     async fn test_ingestor_handles_data_source_error_gracefully() {
         let mut harness = TestHarness::new();
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().times(1).returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().times(1).returning(|| false);
 
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(100)));
 
@@ -457,7 +468,7 @@ mod tests {
                 .build(),
         );
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| false);
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(100)));
         // The head is fetched once per cycle; draining 101..=109 requires
         // multiple chunks, proving they are fetched back-to-back.
@@ -494,7 +505,7 @@ mod tests {
         // (last_poll_ok_at) while sending no blocks, so last_progress_at stays None.
         let mut harness = TestHarness::new();
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| false);
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(121)));
         harness.mock_data_source.expect_get_current_block_number().returning(|| Ok(122));
         harness.mock_data_source.expect_fetch_block_only().times(0);
@@ -536,7 +547,7 @@ mod tests {
         // into staleness instead of keeping it fresh.
         let mut harness = TestHarness::new();
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| false);
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(100)));
 
         let attempts = Arc::new(AtomicUsize::new(0));
@@ -587,7 +598,7 @@ mod tests {
                 .build(),
         );
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| false);
         // The persisted state lags behind: it still reports 100 even after
         // blocks have been sent downstream (the BlockProcessor has not
         // committed yet).
@@ -624,6 +635,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_receipt_policy_reread_each_cycle() {
+        use mockall::Sequence;
+
+        let mut harness = TestHarness::new();
+        let mut seq = Sequence::new();
+
+        harness
+            .mock_receipt_policy
+            .expect_requires_receipts()
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(|| false);
+        harness
+            .mock_state_repo
+            .expect_get_last_processed_block()
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(|_| Ok(Some(120)));
+        harness
+            .mock_data_source
+            .expect_get_current_block_number()
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(|| Ok(122));
+
+        let (tx_1, tx_2) = (B256::from([1u8; 32]), B256::from([2u8; 32]));
+        harness
+            .mock_data_source
+            .expect_fetch_block_only()
+            .with(eq(121))
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(move |_| {
+                Ok(BlockBuilder::new()
+                    .transaction(TransactionBuilder::new().hash(tx_1).build())
+                    .number(121)
+                    .build())
+            });
+
+        harness
+            .mock_receipt_policy
+            .expect_requires_receipts()
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(|| true);
+        harness
+            .mock_state_repo
+            .expect_get_last_processed_block()
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(|_| Ok(Some(121)));
+        harness
+            .mock_data_source
+            .expect_get_current_block_number()
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(|| Ok(123));
+        harness
+            .mock_data_source
+            .expect_fetch_block_only()
+            .with(eq(122))
+            .times(1)
+            .in_sequence(&mut seq)
+            .returning(move |_| {
+                Ok(BlockBuilder::new()
+                    .transaction(TransactionBuilder::new().hash(tx_2).build())
+                    .number(122)
+                    .build())
+            });
+        harness.mock_data_source.expect_fetch_logs_for_range().returning(|_, _| Ok(vec![]));
+
+        let receipt = ReceiptBuilder::new().transaction_hash(tx_2).build();
+        harness
+            .mock_data_source
+            .expect_fetch_receipts()
+            .with(eq(vec![tx_2]), always())
+            .times(1)
+            .returning(move |_, _| Ok(HashMap::from([(tx_2, receipt.clone())])));
+
+        let (tx, _rx) = mpsc::channel(10);
+        let ingestor = harness.build(tx, CancellationToken::new());
+
+        ingestor.ingest_blocks().await.unwrap();
+        ingestor.ingest_blocks().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn test_ingestor_starts_from_calculated_block_on_first_run() {
         let mut harness = TestHarness::new();
         harness.config = Arc::new(
@@ -646,7 +744,7 @@ mod tests {
             Ok(BlockBuilder::new().number(n).build())
         });
         harness.mock_data_source.expect_fetch_logs_for_range().returning(|_, _| Ok(vec![]));
-        harness.mock_filtering_engine.expect_requires_receipt_data().returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().returning(|| false);
 
         let (tx, rx) = mpsc::channel(10);
         let collector = spawn_collector(rx);
@@ -665,7 +763,7 @@ mod tests {
     async fn test_ingestor_stops_before_fetching_on_cancellation() {
         let mut harness = TestHarness::new();
 
-        harness.mock_filtering_engine.expect_requires_receipt_data().times(1).returning(|| false);
+        harness.mock_receipt_policy.expect_requires_receipts().times(1).returning(|| false);
 
         harness.mock_state_repo.expect_get_last_processed_block().returning(|_| Ok(Some(100)));
 
@@ -705,8 +803,8 @@ mod tests {
 
         // Expectations for one successful run loop iteration - in correct order
         harness
-            .mock_filtering_engine
-            .expect_requires_receipt_data()
+            .mock_receipt_policy
+            .expect_requires_receipts()
             .times(1)
             .in_sequence(&mut seq)
             .returning(|| false);

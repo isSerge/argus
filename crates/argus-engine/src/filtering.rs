@@ -174,6 +174,7 @@ pub trait FilteringEngine: Send + Sync {
 /// moved into `spawn_blocking` closures without lifetime issues.
 #[derive(Debug, Clone)]
 pub struct RhaiFilteringEngine {
+    // TODO: hold `Arc<dyn AbiDecoding>` so tests observe decodes without a test-only counter.
     abi_service: Arc<AbiService>,
     engine: Arc<Engine>,
     execution_timeout: Duration,
@@ -288,6 +289,34 @@ impl<'a> EvaluationContext<'a> {
         result
     }
 
+    fn get_or_decode_call(&mut self, abi_service: &AbiService) -> Option<Arc<DecodedCall>> {
+        self.decoded_call_cache
+            .get_or_insert_with(|| {
+                match abi_service.decode_function_input(&self.item.transaction.0) {
+                    Ok(call) => Some(Arc::new(call)),
+                    Err(e) => {
+                        tracing::debug!(
+                            error = %e,
+                            tx_hash = ?self.item.transaction.hash(),
+                            "Calldata did not decode"
+                        );
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+
+    fn decoded_call_for(
+        &mut self,
+        abi_service: &AbiService,
+        caps: MonitorCapabilities,
+    ) -> Option<Arc<DecodedCall>> {
+        caps.contains(MonitorCapabilities::CALL)
+            .then(|| self.get_or_decode_call(abi_service))
+            .flatten()
+    }
+
     /// Lazily builds the Rhai transaction map and caches it for reuse across
     /// multiple log matches within the same transaction.
     fn get_tx_map(&mut self) -> Map {
@@ -309,18 +338,14 @@ impl<'a> EvaluationContext<'a> {
         details
     }
 
-    /// Lazily serializes the decoded call to JSON, caching the result so that
-    /// `serde_json::to_value` is called at most once per transaction even when
-    /// multiple monitors match or a monitor has multiple actions.
-    fn get_decoded_call_json(&mut self) -> Option<serde_json::Value> {
-        if self.decoded_call_json_cache.is_none()
-            && let Some(ref opt_call) = self.decoded_call_cache
-        {
-            self.decoded_call_json_cache = Some(opt_call.as_ref().map(|call| {
+    fn get_decoded_call_json(&mut self, abi_service: &AbiService) -> Option<serde_json::Value> {
+        if self.decoded_call_json_cache.is_none() {
+            let call = self.get_or_decode_call(abi_service);
+            self.decoded_call_json_cache = Some(call.map(|call| {
                 serde_json::to_value(call.as_ref()).unwrap_or(serde_json::Value::Null)
             }));
         }
-        self.decoded_call_json_cache.as_ref().and_then(|v| v.clone())
+        self.decoded_call_json_cache.clone().flatten()
     }
 
     /// Returns `true` if this monitor has already produced a match during the
@@ -409,20 +434,8 @@ impl RhaiFilteringEngine {
                 if !scope_initialized {
                     scope.push_constant("tx", context.get_tx_map());
 
-                    let mut decoded_call_result = None;
-                    if cm.caps.contains(MonitorCapabilities::CALL) {
-                        if context.decoded_call_cache.is_none() {
-                            context.decoded_call_cache = Some(
-                                self.abi_service
-                                    .decode_function_input(&context.item.transaction.0)
-                                    .ok()
-                                    .map(Arc::new),
-                            );
-                        }
-                        decoded_call_result = context.decoded_call_cache.as_ref().unwrap().clone();
-                    }
-
-                    scope.push_constant("decoded_call", CallProxy(decoded_call_result));
+                    let decoded_call = context.decoded_call_for(&self.abi_service, cm.caps);
+                    scope.push_constant("decoded_call", CallProxy(decoded_call));
                     base_len = scope.len();
                     scope_initialized = true;
                 }
@@ -480,21 +493,10 @@ impl RhaiFilteringEngine {
             // Use the pre-compiled AST stored on ClassifiedMonitor.
             let ast = &cm.analysis.ast;
 
-            let mut decoded_call_result = None;
-            if cm.caps.contains(MonitorCapabilities::CALL) {
-                if context.decoded_call_cache.is_none() {
-                    context.decoded_call_cache = Some(
-                        self.abi_service
-                            .decode_function_input(&context.item.transaction.0)
-                            .ok()
-                            .map(Arc::new),
-                    );
-                }
-                decoded_call_result = context.decoded_call_cache.as_ref().unwrap().clone();
-            }
+            let decoded_call = context.decoded_call_for(&self.abi_service, cm.caps);
 
             scope.push("log", LogProxy(None));
-            scope.push("decoded_call", CallProxy(decoded_call_result));
+            scope.push("decoded_call", CallProxy(decoded_call));
 
             let is_match = self.eval_ast_bool_secure(ast, &mut scope)?;
             scope.rewind(base_len);
@@ -506,18 +508,6 @@ impl RhaiFilteringEngine {
         Ok(())
     }
 
-    /// Creates and stores [`MonitorMatch`] entries for a log-based match.
-    ///
-    /// Produces one [`MonitorMatch`] per action configured on the monitor.
-    /// Each match carries:
-    /// - `LogDetails`: name, parameters, address, and log index.
-    /// - Transaction details payload (lazily serialized, cached on `context`).
-    /// - Decoded call JSON (lazily serialized, cached on `context`).
-    ///
-    /// Marks the monitor as having matched so the tx-only pass skips it.
-    /// This is an idempotent operation (HashSet), so calling this function
-    /// multiple times for the same monitor (one per matching log) is safe and
-    /// correct — each call appends a distinct `LogMatch`.
     fn create_log_matches(
         &self,
         context: &mut EvaluationContext<'_>,
@@ -526,7 +516,7 @@ impl RhaiFilteringEngine {
     ) {
         let log_match_payload = params_to_json(&decoded_log.params);
         let tx_details = context.get_tx_details();
-        let decoded_call_json = context.get_decoded_call_json();
+        let decoded_call_json = context.get_decoded_call_json(&self.abi_service);
         for action in &monitor.actions {
             let log_details = LogDetails {
                 log_index: decoded_log.log.log_index.unwrap_or_default(),
@@ -550,15 +540,9 @@ impl RhaiFilteringEngine {
         context.mark_as_matched(monitor.id);
     }
 
-    /// Creates and stores [`MonitorMatch`] entries for a transaction-level
-    /// match.
-    ///
-    /// Produces one [`MonitorMatch`] per action configured on the monitor.
-    /// Each match carries the transaction details payload (lazily serialized,
-    /// cached on `context`) and decoded call JSON if available.
     fn create_tx_matches(&self, context: &mut EvaluationContext<'_>, monitor: &Monitor) {
         let tx_match_payload = context.get_tx_details();
-        let decoded_call_json = context.get_decoded_call_json();
+        let decoded_call_json = context.get_decoded_call_json(&self.abi_service);
 
         for action in &monitor.actions {
             context.matches.push(
@@ -628,7 +612,11 @@ impl FilteringEngine for RhaiFilteringEngine {
                     .flat_map(|item| match engine.evaluate_item(item) {
                         Ok(matches) => matches,
                         Err(e) => {
-                            tracing::error!("Error evaluating item: {}", e);
+                            tracing::error!(
+                                error = %e,
+                                tx_hash = ?item.transaction.hash(),
+                                "Error evaluating item"
+                            );
                             vec![]
                         }
                     })
@@ -1351,29 +1339,178 @@ mod tests {
     }
 
     #[test]
-    fn test_safe_null_access_on_decoded_call_with_valid_call() {
+    fn test_decoded_call_payload_is_independent_of_monitor_order() {
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let tx_monitor = |id: i64| {
+            MonitorBuilder::new()
+                .id(id)
+                .address(&address)
+                .abi_name("erc20")
+                .filter_script("tx.value > parse_bigint(\"100\")")
+                .actions(vec!["test-action".to_string()])
+                .build()
+        };
+        let call_monitor = |id: i64| {
+            MonitorBuilder::new()
+                .id(id)
+                .address(&address)
+                .abi_name("erc20")
+                .filter_script(r#"decoded_call.name == "transfer""#)
+                .actions(vec!["test-action".to_string()])
+                .build()
+        };
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(TX_INPUT_DATA.parse().unwrap())
+            .value(U256::from(150))
+            .build();
+        let item = CorrelatedBlockItem::new(tx, vec![], None);
+
+        for monitors in [vec![tx_monitor(1), call_monitor(2)], vec![call_monitor(2), tx_monitor(1)]]
+        {
+            let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+            abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+            let engine = setup_engine_with_monitors(monitors, abi_service);
+
+            let matches = engine.evaluate_item(&item).unwrap();
+            let tx_match =
+                matches.iter().find(|m| m.monitor_id == 1).expect("tx-only monitor matches");
+            assert_eq!(tx_match.decoded_call.as_ref().unwrap()["name"], "transfer");
+            assert_eq!(engine.abi_service.decode_attempts(), 1);
+        }
+    }
+
+    #[test]
+    fn test_log_match_carries_decoded_call_without_any_call_monitor() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
-        let monitor = MonitorBuilder::new()
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let log_monitor = MonitorBuilder::new()
             .id(1)
-            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .address(&address)
             .abi_name("erc20")
-            .filter_script(r#"decoded_call.name == "transfer""#)
+            .filter_script(r#"log.name == "Transfer""#)
             .actions(vec!["test-action".to_string()])
             .build();
-        let engine = setup_engine_with_monitors(vec![monitor], abi_service.clone());
+        let engine = setup_engine_with_monitors(vec![log_monitor], abi_service);
 
-        // This transaction matches the monitor's script.
         let tx = TransactionBuilder::new()
             .to(Some(CONTRACT_ADDRESS))
             .input(TX_INPUT_DATA.parse().unwrap())
             .build();
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        let log_match =
+            matches.iter().find(|m| m.monitor_id == 1).expect("log-only monitor matches");
+        assert_eq!(log_match.decoded_call.as_ref().unwrap()["name"], "transfer");
+        assert_eq!(engine.abi_service.decode_attempts(), 1);
+    }
+
+    #[test]
+    fn test_no_calldata_decode_for_non_call_monitor_without_match() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script("tx.value > parse_bigint(\"200\")")
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(TX_INPUT_DATA.parse().unwrap())
+            .value(U256::from(150))
+            .build();
         let item = CorrelatedBlockItem::new(tx, vec![], None);
 
         let matches = engine.evaluate_item(&item).unwrap();
-        assert_eq!(matches.len(), 1, "Should find one match for the transfer call");
-        assert_eq!(matches[0].monitor_id, 1);
+        assert!(matches.is_empty());
+        assert_eq!(engine.abi_service.decode_attempts(), 0);
+    }
+
+    #[test]
+    fn test_no_calldata_decode_for_log_only_monitor_without_match() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script("log.name == \"Transfer\" && log.params.value > parse_bigint(\"5000\")")
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(TX_INPUT_DATA.parse().unwrap())
+            .build();
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert!(matches.is_empty());
+        assert_eq!(engine.abi_service.decode_attempts(), 0);
+    }
+
+    #[test]
+    fn test_calldata_decoded_once_and_cached_on_failure_across_passes() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let address = CONTRACT_ADDRESS.to_checksum(None);
+        let log_monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script(r#"decoded_call.name == "" && log.name == "Transfer""#)
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let tx_monitor = MonitorBuilder::new()
+            .id(2)
+            .address(&address)
+            .abi_name("erc20")
+            .filter_script(r#"decoded_call.name == """#)
+            .actions(vec!["test-action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![log_monitor, tx_monitor], abi_service);
+
+        let tx = TransactionBuilder::new()
+            .to(Some(CONTRACT_ADDRESS))
+            .input(b256!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").into())
+            .build();
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert_eq!(matches.len(), 2);
+        assert!(matches.iter().all(|m| m.decoded_call.is_none()));
+        assert_eq!(engine.abi_service.decode_attempts(), 1);
     }
 
     #[test]

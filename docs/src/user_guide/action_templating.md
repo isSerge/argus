@@ -43,7 +43,7 @@ Additionally, the following structured objects are always available:
     *   `log.name`: The name of the decoded event (string, e.g., "Transfer").
     *   `log.params`: A map of the event's decoded parameters (e.g., `log.params.from`, `log.params.to`, `log.params.value`).
 
-*   **`decoded_call`**: An object containing details about decoded function call input data. This will be `null` if the transaction doesn't contain decodable function call data or if the monitor doesn't use an ABI.
+*   **`decoded_call`**: Decoded function call input data. Present whenever the transaction calldata decodes against an address-linked or global ABI, regardless of the matching monitor; `null` otherwise.
     *   `decoded_call.name`: The name of the decoded function (string, e.g., "transfer", "approve").
     *   `decoded_call.params`: A map of the function's decoded parameters (e.g., `decoded_call.params._to`, `decoded_call.params._value`).
 

@@ -64,6 +64,10 @@ impl MonitorPersistenceValidator {
         name: &str,
         excluding_id: Option<i64>,
     ) -> Result<(), MonitorPersistenceValidationError> {
+        // TODO: `idx_monitors_network_name_unique` is the real gate — two concurrent
+        // creates both pass this check and the loser's insert surfaces as
+        // `OperationFailed` → 500, not `NameConflict` → 409. Map sqlx's unique
+        // violation to a conflict variant at the store boundary.
         let taken_by_other = self
             .repo
             .get_monitors(self.monitor_validator.network_id())

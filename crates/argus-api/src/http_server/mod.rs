@@ -87,7 +87,7 @@ pub async fn run_server_from_config(
     }
 
     let monitor_persistence_validator =
-        Arc::new(MonitorPersistenceValidator::new(repo.clone(), monitor_validator.clone()));
+        Arc::new(MonitorPersistenceValidator::new(repo.clone(), monitor_validator));
 
     let state = ApiState {
         config,

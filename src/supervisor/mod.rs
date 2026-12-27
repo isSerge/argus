@@ -70,6 +70,34 @@ fn panic_details(roles: &Roles, e: tokio::task::JoinError) -> (&'static str, Str
     (role, message)
 }
 
+/// Maps a joined task to the task-caused reason, cancelling on a death; `None` keeps the loop's base reason.
+fn task_exit(
+    joined: Option<Result<(tokio::task::Id, ()), tokio::task::JoinError>>,
+    roles: &Roles,
+    token: &tokio_util::sync::CancellationToken,
+) -> Option<ShutdownReason> {
+    match joined {
+        // Services return only once cancelled; an un-cancelled return is a death.
+        Some(Ok((id, ()))) if !token.is_cancelled() => {
+            let role = role(roles, id);
+            tracing::error!(
+                role,
+                "A supervised task returned before cancellation. Initiating shutdown."
+            );
+            token.cancel();
+            Some(ShutdownReason::TaskReturned(role))
+        }
+        Some(Ok(_)) => None,
+        Some(Err(e)) => {
+            let (role, message) = panic_details(roles, e);
+            tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
+            token.cancel();
+            Some(ShutdownReason::TaskFailed(role))
+        }
+        None => None,
+    }
+}
+
 /// Share of `shutdown_timeout` the drain may spend; cleanup gets the rest, so a straggler
 /// never costs the alert-manager flush, outbox drain, or WAL checkpoint.
 const DRAIN_FRACTION: f64 = 0.75;
@@ -168,6 +196,7 @@ impl Shutdown {
 
 /// Why the supervision loop stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
 pub enum ShutdownReason {
     /// Cancellation was requested externally (`SIGINT`/`SIGTERM`).
     Signal,
@@ -407,29 +436,12 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
 
         loop {
             tokio::select! {
-                joined = self.join_set.join_next_with_id() => match joined {
-                    Some(Ok((id, ()))) => {
-                        // Services return only once cancelled; an un-cancelled return is a death.
-                        if !self.cancellation_token.is_cancelled() {
-                            let role = role(&roles, id);
-                            tracing::error!(
-                                role,
-                                "A supervised task returned before cancellation. Initiating shutdown."
-                            );
-                            reason = ShutdownReason::TaskReturned(role);
-                            self.cancellation_token.cancel();
-                        }
-                        break;
+                joined = self.join_set.join_next_with_id() => {
+                    if let Some(task_reason) = task_exit(joined, &roles, &self.cancellation_token) {
+                        reason = task_reason;
                     }
-                    Some(Err(e)) => {
-                        let (role, message) = panic_details(&roles, e);
-                        tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
-                        reason = ShutdownReason::TaskFailed(role);
-                        self.cancellation_token.cancel();
-                        break;
-                    }
-                    None => break,
-                },
+                    break;
+                }
                 _ = self.cancellation_token.cancelled() => {
                     // Cancellation requested externally, break the loop.
                     break;
@@ -673,5 +685,23 @@ mod tests {
                 ("literal", "ingestor exploded".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn task_exit_flags_only_an_uncancelled_return() {
+        let mut set = JoinSet::new();
+        let mut roles = Roles::new();
+        let token = tokio_util::sync::CancellationToken::new();
+
+        roles.insert(set.spawn(async {}).id(), "live");
+        assert_eq!(
+            task_exit(set.join_next_with_id().await, &roles, &token),
+            Some(ShutdownReason::TaskReturned("live"))
+        );
+        assert!(token.is_cancelled());
+
+        roles.insert(set.spawn(async {}).id(), "after cancel");
+        assert_eq!(task_exit(set.join_next_with_id().await, &roles, &token), None);
+        assert_eq!(task_exit(None, &roles, &token), None);
     }
 }

@@ -125,8 +125,8 @@ mod tests {
 
     use super::*;
 
-    async fn respond(err: MonitorPersistenceValidationError) -> (StatusCode, serde_json::Value) {
-        let response = ApiError::from(err).into_response();
+    async fn respond(err: impl Into<ApiError>) -> (StatusCode, serde_json::Value) {
+        let response = err.into().into_response();
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&body).unwrap())
@@ -150,6 +150,9 @@ mod tests {
                 StatusCode::CONFLICT,
                 "Monitor with name 'm' already exists.".to_string(),
             ),
+            // Delegation pin only: the validator path reaches the store solely via
+            // `get_monitors` (OperationFailed | SerializationError); a PUT's 404 comes
+            // from `update_monitor()?` through `From<PersistenceError>` (next test).
             (
                 MonitorPersistenceValidationError::Persistence(PersistenceError::NotFound),
                 StatusCode::NOT_FOUND,
@@ -168,6 +171,33 @@ mod tests {
             let (actual, body) = respond(err).await;
             assert_eq!(actual, status);
             assert_eq!(body, json!({ "error": message }));
+        }
+    }
+
+    #[tokio::test]
+    async fn persistence_errors_map_to_status_and_body() {
+        let cases = [
+            (
+                PersistenceError::NotFound,
+                StatusCode::NOT_FOUND,
+                json!({ "error": "Resource not found" }),
+            ),
+            (
+                PersistenceError::AbiInUse(vec!["m".into()]),
+                StatusCode::CONFLICT,
+                json!({ "error": "ABI is in use and cannot be deleted.", "monitors": ["m"] }),
+            ),
+            (
+                PersistenceError::OperationFailed("disk on fire".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "An internal server error occurred" }),
+            ),
+        ];
+
+        for (err, status, expected) in cases {
+            let (actual, body) = respond(err).await;
+            assert_eq!(actual, status);
+            assert_eq!(body, expected);
         }
     }
 }

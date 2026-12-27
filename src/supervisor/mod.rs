@@ -166,6 +166,17 @@ impl Shutdown {
     }
 }
 
+/// Why the supervision loop stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownReason {
+    /// Cancellation was requested externally (`SIGINT`/`SIGTERM`).
+    Signal,
+    /// A supervised task panicked; carries its role.
+    TaskFailed(&'static str),
+    /// A supervised task returned before cancellation; carries its role.
+    TaskReturned(&'static str),
+}
+
 /// The primary runtime manager for the application.
 ///
 /// The Supervisor owns all the major components (services) and is responsible
@@ -268,7 +279,9 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
     ///    - Monitors the health of all spawned tasks via the `JoinSet`.
     /// 4. Upon shutdown, it joins the tasks and cleans up within one `shutdown_timeout` budget,
     ///    of which the drain may spend up to three quarters.
-    pub async fn run(mut self) {
+    ///
+    /// Returns why the supervision loop stopped.
+    pub async fn run(mut self) -> ShutdownReason {
         // Process signals are inputs to the supervision loop, not supervised services: a task
         // failure must not wait on a signal listener to drain.
         let signal_received = shutdown_signal();
@@ -389,16 +402,21 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
         // This loop is now only responsible for monitoring task health and shutdown
         // signals.
 
+        // Overwritten only when a task, not the signal, ends the loop.
+        let mut reason = ShutdownReason::Signal;
+
         loop {
             tokio::select! {
                 joined = self.join_set.join_next_with_id() => match joined {
                     Some(Ok((id, ()))) => {
                         // Services return only once cancelled; an un-cancelled return is a death.
                         if !self.cancellation_token.is_cancelled() {
+                            let role = role(&roles, id);
                             tracing::error!(
-                                role = role(&roles, id),
+                                role,
                                 "A supervised task returned before cancellation. Initiating shutdown."
                             );
+                            reason = ShutdownReason::TaskReturned(role);
                             self.cancellation_token.cancel();
                         }
                         break;
@@ -406,6 +424,7 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
                     Some(Err(e)) => {
                         let (role, message) = panic_details(&roles, e);
                         tracing::error!(role, message, "A critical task panicked. Initiating shutdown.");
+                        reason = ShutdownReason::TaskFailed(role);
                         self.cancellation_token.cancel();
                         break;
                     }
@@ -494,7 +513,8 @@ impl<T: AppRepository + KeyValueStore + OutboxRepository + 'static> Supervisor<T
             tracing::info!("Cleanup completed successfully.");
         }
 
-        tracing::info!("Supervisor shutdown complete.");
+        tracing::info!(?reason, "Supervisor shutdown complete.");
+        reason
     }
 
     /// Returns a new `SupervisorBuilder` instance.

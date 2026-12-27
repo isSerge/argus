@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use argus::{context::AppMetrics, supervisor::Supervisor};
+use argus::{
+    context::AppMetrics,
+    supervisor::{ShutdownReason, Supervisor},
+};
 use argus_abi::AbiService;
 use argus_core::{
     config::{AppConfig, RhaiConfig, ServerConfig},
@@ -46,7 +49,7 @@ struct ParkedWrite {
     stream: TcpStream,
     /// Task-failure trigger: the ingestor panics on its next poll.
     fail: Arc<AtomicBool>,
-    run: JoinHandle<()>,
+    run: JoinHandle<ShutdownReason>,
 }
 
 async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
@@ -127,7 +130,10 @@ async fn parked_write(shutdown_timeout: Duration) -> ParkedWrite {
 
 /// The listener closes while the request is parked, `run` keeps draining, and the released write
 /// is answered and persisted before `run` returns.
-async fn assert_drained(ParkedWrite { repo, address, mut stream, mut run, .. }: ParkedWrite) {
+async fn assert_drained(
+    ParkedWrite { repo, address, mut stream, mut run, .. }: ParkedWrite,
+    expected: ShutdownReason,
+) {
     wait_until_refusing(address).await;
     assert!(
         tokio::time::timeout(DRAIN_WINDOW, &mut run).await.is_err(),
@@ -140,10 +146,11 @@ async fn assert_drained(ParkedWrite { repo, address, mut stream, mut run, .. }: 
         .expect("response within the deadline");
     assert!(final_head.starts_with("HTTP/1.1 201 Created"), "{final_head}");
 
-    tokio::time::timeout(DEADLINE, run)
+    let reason = tokio::time::timeout(DEADLINE, run)
         .await
         .expect("run must return once drained")
         .expect("run task panicked");
+    assert_eq!(reason, expected);
     let monitors = repo.get_monitors(&NetworkId::default()).await.expect("monitors");
     assert_eq!(
         monitors.iter().map(|monitor| monitor.name.as_str()).collect::<Vec<_>>(),
@@ -158,7 +165,7 @@ async fn task_failure_answers_in_flight_writes_before_returning() {
     let _serial = SERIAL.lock().await;
     let parked = parked_write(Duration::from_secs(30)).await;
     parked.fail.store(true, Ordering::SeqCst);
-    assert_drained(parked).await;
+    assert_drained(parked, ShutdownReason::TaskFailed("block ingestor")).await;
 }
 
 /// `raise` is safe only once `run` polled `shutdown_signal` (before the `100 Continue`); the signal
@@ -168,7 +175,7 @@ async fn signal_answers_in_flight_writes_before_returning(signal: libc::c_int) {
     let parked = parked_write(Duration::from_secs(30)).await;
     // SAFETY: the supervisor's registered handler takes the signal, like `kill`.
     assert_eq!(unsafe { libc::raise(signal) }, 0);
-    assert_drained(parked).await;
+    assert_drained(parked, ShutdownReason::Signal).await;
 }
 
 /// `docker stop`'s path: SIGTERM while a write is in flight.
@@ -194,10 +201,11 @@ async fn run_forces_drain_when_a_write_outlives_the_drain_deadline() {
     let triggered = Instant::now();
     fail.store(true, Ordering::SeqCst);
     wait_until_refusing(address).await;
-    tokio::time::timeout(DEADLINE, &mut run)
+    let reason = tokio::time::timeout(DEADLINE, &mut run)
         .await
         .expect("run must return by the deadline")
         .expect("run task panicked");
+    assert_eq!(reason, ShutdownReason::TaskFailed("block ingestor"));
     let waited = triggered.elapsed();
     assert!(waited >= Duration::from_millis(1500), "drain must wait for its deadline: {waited:?}");
     assert!(waited < Duration::from_secs(3), "run must not wait for the straggler: {waited:?}");

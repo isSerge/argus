@@ -8,7 +8,7 @@ use alloy::{
     primitives::{Address, B256},
 };
 use argus_abi::AbiService;
-use argus_core::monitor::InterestRegistry;
+use argus_core::{models::monitor::is_global_address, monitor::InterestRegistry};
 
 use crate::manager::{ClassifiedMonitor, MonitorCapabilities};
 
@@ -39,7 +39,7 @@ impl InterestRegistryBuilder {
         }
 
         let monitor = &cm.monitor;
-        let is_global = monitor.address.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("all"));
+        let is_global = monitor.address.as_deref().is_some_and(is_global_address);
 
         if is_global {
             self.add_global_event_signature(cm, abi_service);

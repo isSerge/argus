@@ -20,7 +20,7 @@ pub struct MonitorConfig {
     /// Blockchain network the monitor is associated with
     pub network: NetworkId,
 
-    /// Address of the monitor (optional)
+    /// `"all"` selects a global log monitor; otherwise a specific address.
     #[serde(default)]
     pub address: Option<String>,
 
@@ -132,6 +132,12 @@ impl MonitorConfig {
     }
 }
 
+/// A global monitor (`address: "all"`, any ASCII case) matches logs on every
+/// contract instead of one address.
+pub fn is_global_address(address: &str) -> bool {
+    address.eq_ignore_ascii_case("all")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +176,15 @@ mod tests {
         assert_eq!(monitor.address, None);
         assert_eq!(monitor.filter_script, "parse_bigint(tx.value) > parse_bigint(1000)");
         assert!(monitor.actions.is_empty());
+    }
+
+    #[test]
+    fn test_is_global_address_sentinel() {
+        for address in ["all", "ALL", "All", "aLl"] {
+            assert!(is_global_address(address), "{address:?}");
+        }
+        for address in ["", "0x0000000000000000000000000000000000000001", "all ", "allx"] {
+            assert!(!is_global_address(address), "{address:?}");
+        }
     }
 }

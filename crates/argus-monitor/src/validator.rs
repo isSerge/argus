@@ -10,7 +10,7 @@ use argus_abi::AbiService;
 use argus_core::models::{
     NetworkId,
     action::{ActionConfig, ActionPolicy},
-    monitor::MonitorConfig,
+    monitor::{MonitorConfig, is_global_address},
     monitor_match::{LogDetails, MonitorMatch},
     transaction_builder::TransactionBuilder,
 };
@@ -331,7 +331,7 @@ impl AddressValidator {
     ) -> Result<(Option<Address>, bool), MonitorValidationError> {
         match &monitor.address {
             None => Ok((None, false)),
-            Some(address_str) if address_str.eq_ignore_ascii_case("all") => Ok((None, true)),
+            Some(address_str) if is_global_address(address_str) => Ok((None, true)),
             Some(address_str) => {
                 let parsed_address = address_str.parse::<Address>().map_err(|_| {
                     MonitorValidationError::InvalidAddress {
@@ -396,7 +396,7 @@ impl CalldataValidator {
         // Check if address is provided when calldata decoding is enabled.
         match monitor.address.as_deref() {
             // Global address case
-            Some(addr) if addr.eq_ignore_ascii_case("all") => {
+            Some(addr) if is_global_address(addr) => {
                 Err(MonitorValidationError::InvalidCalldataConfig {
                     monitor_name: monitor.name.clone(),
                     reason: "Calldata decoding cannot be enabled for global monitors (address: \

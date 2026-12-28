@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stateful `/health` and `/ready` HTTP probes and a container `HEALTHCHECK` (#264).
 - `${VAR}` environment variable interpolation for RPC URLs in `app.yaml` and example configs (#252, #253).
 - Transaction type exposed in the Rhai monitor context (#250).
+- `argus healthcheck [URL]` container probe: one GET (default `http://127.0.0.1:8080/ready`), non-zero exit with the status body or transport error on failure.
 
 ### Changed
 

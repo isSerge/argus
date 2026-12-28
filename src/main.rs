@@ -26,6 +26,11 @@ enum Commands {
     },
     /// Performs a dry run of a single monitor over a specified block range.
     DryRun(DryRunArgs),
+    /// Probes a running instance and exits non-zero unless it answers 2xx.
+    Healthcheck {
+        #[arg(default_value = "http://127.0.0.1:8080/ready")]
+        url: String,
+    },
 }
 
 /// Parses the start block argument, which can be either "latest", positive or
@@ -63,6 +68,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Run { config_dir, from } => run_supervisor(config_dir, from).await?,
         Commands::DryRun(args) => dry_run::execute(args).await?,
+        Commands::Healthcheck { url } => {
+            let reason = match reqwest::get(&url).await {
+                Ok(resp) if resp.status().is_success() => return Ok(()),
+                Ok(resp) => format!("{} {}", resp.status(), resp.text().await.unwrap_or_default()),
+                Err(err) => err.to_string(),
+            };
+            eprintln!("{url}: {reason}");
+            std::process::exit(1);
+        }
     }
 
     Ok(())

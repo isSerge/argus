@@ -20,8 +20,12 @@ services:
       # Mount local configs and ABIs as read-only
       - ./configs:/app/configs:ro
       - ./abis:/app/abis:ro
-      # Mount a local data directory to persist the SQLite database
-      - ./data:/app/data
+      # Bind-mount alternative (the directory must be writable by uid 65532 on Linux):
+      # - ./data:/app/data
+      - argus_data:/app/data
+
+volumes:
+  argus_data:
 
 networks:
   default:

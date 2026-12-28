@@ -26,11 +26,15 @@ The `docker compose.yml` file is the easiest way to run the application.
     ```bash
     cp .env.example .env
     ```
-2.  **Create a `data` directory**: This directory will be mounted into the container to persist the SQLite database. The image runs as uid `65532`, so on Linux make it writable by that user.
-    ```bash
-    mkdir -p data && sudo chown 65532 data
-    ```
-3.  **Configure `monitors.yaml`, `actions.yaml`, and `app.yaml`**: Edit the files in the `configs/` or other specified directory to define your monitors and actions.
+2.  **Configure `monitors.yaml`, `actions.yaml`, and `app.yaml`**: Edit the files in the `configs/` or other specified directory to define your monitors and actions.
+
+#### Storage
+
+The image (uid `65532`) stores its SQLite database at `/app/data`; Compose persists it in the named volume `argus_data`, which needs no host-side preparation. The commented `./data` bind-mount alternative in `docker-compose.yml` requires the directory to be writable by uid `65532`:
+
+```bash
+mkdir -p data && sudo chown 65532 data
+```
 
 #### Commands
 
@@ -66,11 +70,11 @@ docker run --rm -d \
 - `-d`: Run in detached mode (in the background).
 - `--name argus_app`: Assign a name to the container.
 - `--env-file .env`: Load environment variables from the `.env` file.
-- `-v "$(pwd)/...:/app/..."`: Mount local directories for configuration and data persistence. The `:ro` flag makes the `configs` and `abis` directories read-only inside the container.
+- `-v "$(pwd)/...:/app/..."`: Mount local directories for configuration and data persistence. The `:ro` flag makes the `configs` and `abis` directories read-only inside the container. For the `data/` bind mount, see [Storage](#storage) for the required host-side preparation.
 - `ghcr.io/isserge/argus-rs:latest`: The Docker image to use.
 - `run --config-dir /app/configs`: The command to execute inside the container.
 
-The image is distroless — no shell or package manager — and runs as uid `65532` with `/app/data` as its only writable path; on Linux the bind-mounted `data/` directory must be writable by that user (see Compose setup above).
+The image is distroless — no shell or package manager — and runs as uid `65532` with `/app/data` as its only writable path.
 
 ### Health Checks
 

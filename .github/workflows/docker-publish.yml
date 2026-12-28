@@ -133,6 +133,23 @@ jobs:
           expect 1 docker run --rm --network host -e ARGUS_HEALTHCHECK_PORT=18080 "$IMAGE" healthcheck
           expect 0 docker run --rm --network host -e HTTP_PROXY=http://127.0.0.1:9 "$IMAGE" healthcheck http://127.0.0.1:18080/
 
+      - name: Pin fresh Compose startup (named volume, healthy)
+        if: matrix.suffix == 'amd64'
+        env:
+          IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+          COMPOSE_IMAGE: ghcr.io/isserge/argus-rs:latest
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          docker tag "$IMAGE" "$COMPOSE_IMAGE"
+          trap 'docker compose down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+          if ! docker compose up --wait --wait-timeout 180; then
+            docker compose logs argus
+            exit 1
+          fi
+          mount=$(docker inspect argus_app --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Type}}{{end}}{{end}}')
+          test "$mount" = volume
+
   # Tags are minted only after the digest is signed, so no consumer tag is ever live unsigned.
   merge:
     needs: build

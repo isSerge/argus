@@ -9,6 +9,16 @@ use thiserror::Error;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const BODY_LIMIT: usize = 512;
 
+/// Default target of the image probe. The exec-form `HEALTHCHECK` cannot expand
+/// env, but the container env reaches the process: `ARGUS_HEALTHCHECK_PORT` steers it.
+pub fn default_url() -> String {
+    probe_url(std::env::var("ARGUS_HEALTHCHECK_PORT").ok().as_deref())
+}
+
+fn probe_url(port: Option<&str>) -> String {
+    format!("http://127.0.0.1:{}/health", port.unwrap_or("8080"))
+}
+
 /// A failed probe: the stderr line and the exit code a supervisor reads.
 #[derive(Debug, Error)]
 #[error("{message}")]
@@ -79,6 +89,12 @@ mod tests {
         r#"{"status":"unhealthy","checks":{"database":"ok","ingestor":"stale"}}"#;
 
     const DEADLINE: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn default_url_targets_health_on_8080_or_the_configured_port() {
+        assert_eq!(probe_url(None), "http://127.0.0.1:8080/health");
+        assert_eq!(probe_url(Some("9090")), "http://127.0.0.1:9090/health");
+    }
 
     async fn probe(server: &Server, path: &str) -> Result<(), HealthcheckError> {
         let client = client(DEADLINE).expect("client");

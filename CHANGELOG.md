@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stateful `/health` and `/ready` HTTP probes and a container `HEALTHCHECK` (#264).
 - `${VAR}` environment variable interpolation for RPC URLs in `app.yaml` and example configs (#252, #253).
 - Transaction type exposed in the Rhai monitor context (#250).
-- `argus healthcheck [URL]` container probe: one GET (default `http://127.0.0.1:8080/health`, 4 s timeout, proxies and redirects ignored); exits `1` with the status and body, `2` with the transport error chain.
+- `argus healthcheck [URL]` container probe: one GET (default `http://127.0.0.1:8080/health`, port from `ARGUS_HEALTHCHECK_PORT`; 4 s timeout, proxies and redirects ignored); exits `1` with the status and body, `2` with the transport error chain.
 
 ### Changed
 
@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `shutdown_timeout` now also bounds the final state flush, which gets at least a quarter of it; before, the flush was unbounded after an immediate abort. Raise it if you sized it for a slow outbox drain.
 - Match payloads carry `decoded_call` whenever the calldata decodes against an address-linked or global ABI, regardless of the matching monitor; previously it depended on monitor evaluation order (wire-additive).
 - Container image is built on `gcr.io/distroless/cc-debian13:nonroot`, digest-pinned (Dependabot moves the digest) — no shell or package manager, runs as uid 65532 (Linux bind mounts of `data/` must be writable by it).
-- Image `HEALTHCHECK` runs `argus healthcheck` against `/health` (was `curl`), naming the URL explicitly; `docker-compose.yml` inherits the image's probe. `/ready` stays available to orchestrator readiness gates as `argus healthcheck http://127.0.0.1:8080/ready`.
+- Image `HEALTHCHECK` runs `argus healthcheck` against `/health` (was `curl`); `ARGUS_HEALTHCHECK_PORT` still moves it, and `docker-compose.yml` inherits the image's probe. `/ready` stays available to orchestrator readiness gates as `argus healthcheck http://127.0.0.1:8080/ready`.
 - Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 - Published images carry SLSA provenance and SBOM attestations, `org.opencontainers.image.*` labels, and a keyless cosign signature; consumer tags are minted only after the merged digest is signed, and the publish job verifies every tag (signed digest, attestations present, `cosign verify`) before succeeding. Pull requests build and smoke-test the image without publishing.
 - TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): the binary no longer links OpenSSL and the build stage no longer installs it; CI asserts `openssl-sys` stays out of `Cargo.lock` (every feature and platform graph).

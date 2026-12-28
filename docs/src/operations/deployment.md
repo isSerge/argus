@@ -74,16 +74,9 @@ The image is distroless — no shell or package manager — and runs as uid `655
 
 ### Health Checks
 
-The image defines a Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=5m --retries=3`) that runs `argus healthcheck` with an explicit URL: one `GET` against `http://127.0.0.1:8080/health` (see the [Health Check endpoint](rest_api.md#health-check)). It exits `1` with the status and body on stderr when `/health` answers `503`, and `2` with the transport error when it does not answer at all; after 3 consecutive failures the container is reported `unhealthy`. The HTTP API server must be enabled for the probe to succeed: set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable).
+The image defines a Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=5m --retries=3`) that runs `argus healthcheck`: one `GET`, by default against `http://127.0.0.1:8080/health` (see the [Health Check endpoint](rest_api.md#health-check)). It exits `1` with the status and body on stderr when `/health` answers `503`, and `2` with the transport error when it does not answer at all; after 3 consecutive failures the container is reported `unhealthy`. The HTTP API server must be enabled for the probe to succeed: set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable).
 
-The probe URL is a plain argument of `argus healthcheck [URL]`, so if `listen_address` uses a non-default port, override the probe command rather than an environment variable — in `docker-compose.yml`:
-
-```yaml
-healthcheck:
-  test: ["CMD", "/usr/local/bin/argus", "healthcheck", "http://127.0.0.1:9090/health"]
-```
-
-or as `HEALTHCHECK CMD ["/usr/local/bin/argus", "healthcheck", "<url>"]` in a derived image. The image has no shell, so the same command is also how you check a container by hand: `docker exec argus_app /usr/local/bin/argus healthcheck`.
+If `listen_address` uses a non-default port, set `ARGUS_HEALTHCHECK_PORT` and the image's probe follows: the exec-form `HEALTHCHECK` cannot expand variables itself, but the container environment reaches `argus healthcheck`, whose default URL (`http://127.0.0.1:<port>/health`) is built from it. To probe a different target — `/ready` for a readiness gate, another host — pass the URL as the argument (`argus healthcheck http://127.0.0.1:8080/ready`); in Compose that means `healthcheck.test: ["CMD", "/usr/local/bin/argus", "healthcheck", "<url>"]`. The image has no shell, so the same command is also how you check a container by hand: `docker exec argus_app /usr/local/bin/argus healthcheck`.
 
 The image probes `/health`, not `/ready`, because Docker's `HEALTHCHECK` is what restart-on-unhealthy supervision (Swarm, autoheal) acts on, so it has to be a liveness signal: `/health` follows the poll loop and tolerates startup for `health_staleness_threshold_secs`, while `/ready` answers `503` until the first block is processed and again whenever the chain is idle — states a restart cannot heal, which would turn a slow or quiet chain into a restart loop. Use `/ready` for orchestrator readiness gates instead: `argus healthcheck http://127.0.0.1:8080/ready` (or an `httpGet` probe on that path).
 

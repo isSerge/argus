@@ -28,7 +28,7 @@ enum Commands {
     DryRun(DryRunArgs),
     /// Probes a running instance and exits non-zero unless it answers 2xx.
     Healthcheck {
-        #[arg(default_value = "http://127.0.0.1:8080/health")]
+        #[arg(default_value_t = healthcheck::default_url())]
         url: String,
     },
 }

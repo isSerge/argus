@@ -114,7 +114,7 @@ jobs:
           healthcheck=$(docker image inspect --format '{{json .Config.Healthcheck}}' "$IMAGE")
           echo "user: $user"; echo "healthcheck: $healthcheck"
           test "$user" = '65532'
-          test "$healthcheck" = '{"Test":["CMD","/usr/local/bin/argus","healthcheck","http://127.0.0.1:8080/health"],"Interval":30000000000,"Timeout":5000000000,"StartPeriod":300000000000,"Retries":3}'
+          test "$healthcheck" = '{"Test":["CMD","/usr/local/bin/argus","healthcheck"],"Interval":30000000000,"Timeout":5000000000,"StartPeriod":300000000000,"Retries":3}'
 
       # Exit codes are the contract: 0 ok, 1 HTTP non-2xx, 2 no answer. A missing /bin/sh fails container create (125).
       - name: Probe exit codes at the image boundary
@@ -130,6 +130,8 @@ jobs:
           timeout 5 bash -c 'until curl -sf http://127.0.0.1:18080/ >/dev/null; do sleep 0.1; done'
           expect 0 docker run --rm --network host "$IMAGE" healthcheck http://127.0.0.1:18080/
           expect 1 docker run --rm --network host "$IMAGE" healthcheck http://127.0.0.1:18080/missing
+          # Knob honored: the server answers 404 on /health (1); a dead knob would hit 8080 and get no answer (2).
+          expect 1 docker run --rm --network host -e ARGUS_HEALTHCHECK_PORT=18080 "$IMAGE" healthcheck
           expect 0 docker run --rm --network host -e HTTP_PROXY=http://127.0.0.1:9 "$IMAGE" healthcheck http://127.0.0.1:18080/
 
   # Tags are minted only after the digest is signed, so no consumer tag is ever live unsigned.

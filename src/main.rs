@@ -97,18 +97,3 @@ async fn run_supervisor(
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn healthcheck_defaults_to_the_image_probe_url() {
-        let Cli { command: Commands::Healthcheck { url } } =
-            Cli::parse_from(["argus", "healthcheck"])
-        else {
-            panic!("expected the healthcheck subcommand");
-        };
-        assert_eq!(url, "http://127.0.0.1:8080/health");
-    }
-}

@@ -19,7 +19,7 @@ use serde_json::json;
 
 use super::ApiState;
 
-// Bounded so a hung DB returns `error` before the container `HEALTHCHECK` curl timeout expires.
+// Bounded so a hung DB returns `error` before argus healthcheck's 4 s client timeout expires inside Docker's 5 s `HEALTHCHECK` timeout.
 const DB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 async fn check_db(state: &ApiState) -> bool {

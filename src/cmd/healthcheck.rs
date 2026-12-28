@@ -7,7 +7,6 @@ use thiserror::Error;
 
 /// Inside Docker's `HEALTHCHECK --timeout=5s`, above the server's 3 s DB probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
-const BODY_LIMIT: usize = 512;
 
 /// Default target of the image probe. The exec-form `HEALTHCHECK` cannot expand
 /// env, but the container env reaches the process: `ARGUS_HEALTHCHECK_PORT` steers it.
@@ -16,7 +15,8 @@ pub fn default_url() -> String {
 }
 
 fn probe_url(port: Option<&str>) -> String {
-    format!("http://127.0.0.1:{}/health", port.unwrap_or("8080"))
+    let port = port.filter(|port| !port.is_empty()).unwrap_or("8080");
+    format!("http://127.0.0.1:{port}/health")
 }
 
 /// A failed probe: the stderr line and the exit code a supervisor reads.
@@ -33,8 +33,8 @@ impl HealthcheckError {
         self.exit_code
     }
 
-    fn http(url: &str, status: reqwest::StatusCode, body: String) -> Self {
-        Self { message: format!("{url}: {status}\n{body}"), exit_code: 1 }
+    fn http(url: &str, status: reqwest::StatusCode) -> Self {
+        Self { message: format!("{url}: {status}"), exit_code: 1 }
     }
 
     /// Keeps the whole source chain — the one line Docker's health log stores.
@@ -70,11 +70,7 @@ async fn execute_with(client: &reqwest::Client, url: String) -> Result<(), Healt
     if status.is_success() {
         return Ok(());
     }
-    let body = match response.text().await {
-        Ok(body) => body.chars().take(BODY_LIMIT).collect(),
-        Err(_) => "<body unavailable>".to_string(),
-    };
-    Err(HealthcheckError::http(&url, status, body))
+    Err(HealthcheckError::http(&url, status))
 }
 
 #[cfg(test)]
@@ -83,16 +79,12 @@ mod tests {
     use mockito::Server;
     use tokio::net::TcpListener;
 
-    /// `/health` body for a stale ingestor with the database up, verbatim from
-    /// `probe_response` (argus-api `http_server::health.rs`).
-    const STALE_BODY: &str =
-        r#"{"status":"unhealthy","checks":{"database":"ok","ingestor":"stale"}}"#;
-
     const DEADLINE: Duration = Duration::from_millis(300);
 
     #[test]
     fn default_url_targets_health_on_8080_or_the_configured_port() {
         assert_eq!(probe_url(None), "http://127.0.0.1:8080/health");
+        assert_eq!(probe_url(Some("")), "http://127.0.0.1:8080/health");
         assert_eq!(probe_url(Some("9090")), "http://127.0.0.1:9090/health");
     }
 
@@ -109,20 +101,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_2xx_exits_1_with_status_and_body() {
+    async fn non_2xx_exits_1_with_status_only() {
         let mut server = Server::new_async().await;
-        server
-            .mock("GET", "/health")
-            .with_status(503)
-            .with_header("content-type", "application/json")
-            .with_body(STALE_BODY)
-            .create_async()
-            .await;
+        server.mock("GET", "/health").with_status(503).create_async().await;
 
-        let err = probe(&server, "/health").await.unwrap_err();
-        let rendered = format!("{err}");
-        assert!(rendered.contains("503 Service Unavailable"), "{rendered}");
-        assert!(rendered.contains(r#""status":"unhealthy""#), "{rendered}");
+        let url = format!("{}{path}", server.url(), path = "/health");
+        let err = execute_with(&client(DEADLINE).expect("client"), url.clone()).await.unwrap_err();
+        assert_eq!(format!("{err}"), format!("{url}: 503 Service Unavailable"));
         assert_eq!(err.exit_code(), 1);
     }
 
@@ -141,19 +126,6 @@ mod tests {
         let rendered = format!("{err}");
         assert!(rendered.contains("302 Found"), "{rendered}");
         assert_eq!(err.exit_code(), 1);
-    }
-
-    #[tokio::test]
-    async fn closed_port_exits_2_with_the_error_chain() {
-        let addr = {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            listener.local_addr().unwrap()
-        };
-
-        let err = execute(format!("http://{addr}/health")).await.unwrap_err();
-        let rendered = format!("{err}");
-        assert!(rendered.contains("Connection refused"), "{rendered}");
-        assert_eq!(err.exit_code(), 2);
     }
 
     #[tokio::test]

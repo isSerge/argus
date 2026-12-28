@@ -2,6 +2,7 @@ name: Docker Publish
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
     branches: [main]
     tags: ['v*']
@@ -15,13 +16,14 @@ permissions:
   contents: read
 
 jobs:
-  # Only gates branch pushes to main: skip when the image contents are
-  # unaffected. Tag pushes and manual dispatch always build (the build job
-  # treats a skipped `changes` job as "build unconditionally").
+  # A skipped `changes` job means the build job runs unconditionally.
   changes:
-    if: github.event_name == 'push' && github.ref_type == 'branch'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       docker: ${{ steps.filter.outputs.docker }}
     steps:
@@ -40,8 +42,7 @@ jobs:
               - '.dockerignore'
               - '.github/workflows/docker-publish.yml'
 
-  # Build each arch natively: amd64 on x86, arm64 on a native ARM
-  # runner. Each leg pushes a single-arch image tagged with its suffix.
+  # Each arch is built natively (no QEMU); pull requests load instead of push.
   build:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result == 'skipped' || needs.changes.outputs.docker == 'true') }}
@@ -75,32 +76,55 @@ jobs:
           echo "REPO_PATH=$OWNER_LOWER/$REPO_LOWER" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push (single arch)
+      - name: Extract OCI labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ env.REPO_PATH }}
+
+      - name: Build (single arch)
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          provenance: false
-          push: true
+          provenance: ${{ github.event_name != 'pull_request' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
+          labels: ${{ steps.meta.outputs.labels }}
+          load: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
           cache-from: type=gha,scope=${{ matrix.suffix }}
           cache-to: type=gha,scope=${{ matrix.suffix }},mode=max
 
-  # Combine the two single-arch images into one multi-arch manifest and tag it.
+      # Distroless has no shell: HEALTHCHECK must be exec-form and the binary must run on the base's libs.
+      - name: Smoke test image
+        env:
+          IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          docker image inspect --format '{{.Config.User}} {{.Config.Healthcheck.Test}}' "$IMAGE" \
+            | grep -Fx 'nonroot [CMD /usr/local/bin/argus healthcheck]'
+          docker run --rm "$IMAGE" --version
+          status=0; docker run --rm "$IMAGE" healthcheck || status=$?
+          test "$status" -eq 1
+
+  # Keyless signing: the GitHub OIDC token (`id-token: write`) is the cosign identity.
   merge:
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -145,3 +169,15 @@ jobs:
             [ -n "$tag" ] && ARGS+=("-t" "$tag")
           done <<< "$TAGS"
           docker buildx imagetools create "${ARGS[@]}" "$AMD64" "$ARM64"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign merged tags (keyless)
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && cosign sign --yes "$tag"
+          done <<< "$TAGS"

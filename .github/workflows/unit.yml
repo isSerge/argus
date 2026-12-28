@@ -44,16 +44,15 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.0
 
-      - name: Assert no OpenSSL in the Linux build (a dependency re-enabling reqwest defaults brings it back silently)
-        run: '! cargo tree --target x86_64-unknown-linux-gnu -i openssl-sys'
-
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
 
-      - name: Assert reqwest trusts the system root store
-        run: cargo tree --locked --target x86_64-unknown-linux-gnu -i rustls-native-certs | grep -q 'reqwest v0.12'
+      - name: Supply-chain pins (Cargo.lock spans every feature and platform)
+        run: |
+          ! grep -n '^name = "openssl-sys"' Cargo.lock
+          cargo tree --locked --target x86_64-unknown-linux-gnu -i rustls-native-certs | grep -q 'reqwest v0.12'
 
       - name: Check code formatting
         run: cargo fmt --all -- --check

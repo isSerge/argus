@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Image `HEALTHCHECK` runs `argus healthcheck` against `/health` (was `curl`), naming the URL explicitly; `docker-compose.yml` inherits the image's probe. `/ready` stays available to orchestrator readiness gates as `argus healthcheck http://127.0.0.1:8080/ready`.
 - Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 - Published images carry SLSA provenance and SBOM attestations, `org.opencontainers.image.*` labels, and a keyless cosign signature; pull requests build and smoke-test the image without publishing.
-- TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): the binary no longer links OpenSSL and the build stage no longer installs it; CI asserts `openssl-sys` stays out of the Linux dependency tree.
+- TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): the binary no longer links OpenSSL and the build stage no longer installs it; CI asserts `openssl-sys` stays out of `Cargo.lock` (every feature and platform graph).
 - `reqwest` trusts the system root store again (`rustls-tls-native-roots`, the policy the NATS and RPC clients already use), and enables `http2`, `charset` and `system-proxy` in argus's own feature list instead of inheriting them from `omnihook`.
 
 ### Fixed

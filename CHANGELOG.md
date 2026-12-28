@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Image `HEALTHCHECK` runs `argus healthcheck` against `/ready` (was `curl` against `/health`); `docker-compose.yml` inherits it.
 - Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 - Published images carry SLSA provenance and SBOM attestations, `org.opencontainers.image.*` labels, and a keyless cosign signature; pull requests build and smoke-test the image without publishing.
+- TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): no OpenSSL in the binary or the image build, and CI asserts `openssl-sys` stays out of the Linux dependency tree.
 
 ### Fixed
 

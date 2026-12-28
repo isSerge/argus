@@ -1,11 +1,7 @@
 # ---- Chef ----
 # Toolchain pinned to 1.99.0, exact match to rust-toolchain.toml
 FROM rust:1.99.0-bookworm AS chef
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    pkg-config \
-    libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 RUN cargo install cargo-chef
 

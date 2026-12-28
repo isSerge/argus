@@ -74,7 +74,7 @@ The image is distroless — no shell or package manager — and runs as uid `655
 
 ### Health Checks
 
-The image defines a Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=5m --retries=3`) that runs `argus healthcheck` with an explicit URL: one `GET` against `http://127.0.0.1:8080/health` (see the [Health Check endpoint](rest_api.md#health-check)). It exits non-zero — printing the status and body, or the transport error, to stderr — when `/health` answers `503` or does not answer at all; after 3 consecutive failures the container is reported `unhealthy`. The HTTP API server must be enabled for the probe to succeed: set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable).
+The image defines a Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=5m --retries=3`) that runs `argus healthcheck` with an explicit URL: one `GET` against `http://127.0.0.1:8080/health` (see the [Health Check endpoint](rest_api.md#health-check)). It exits `1` with the status and body on stderr when `/health` answers `503`, and `2` with the transport error when it does not answer at all; after 3 consecutive failures the container is reported `unhealthy`. The HTTP API server must be enabled for the probe to succeed: set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable).
 
 The probe URL is a plain argument of `argus healthcheck [URL]`, so if `listen_address` uses a non-default port, override the probe command rather than an environment variable — in `docker-compose.yml`:
 

@@ -1,5 +1,5 @@
 use argus::{
-    cmd::{DryRunArgs, dry_run},
+    cmd::{DryRunArgs, dry_run, healthcheck},
     context::{AppContextBuilder, AppMetrics},
     supervisor::Supervisor,
 };
@@ -69,13 +69,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Run { config_dir, from } => run_supervisor(config_dir, from).await?,
         Commands::DryRun(args) => dry_run::execute(args).await?,
         Commands::Healthcheck { url } => {
-            let reason = match reqwest::get(&url).await {
-                Ok(resp) if resp.status().is_success() => return Ok(()),
-                Ok(resp) => format!("{} {}", resp.status(), resp.text().await.unwrap_or_default()),
-                Err(err) => err.to_string(),
-            };
-            eprintln!("{url}: {reason}");
-            std::process::exit(1);
+            if let Err(err) = healthcheck::execute(url).await {
+                eprintln!("{err}");
+                std::process::exit(err.exit_code());
+            }
         }
     }
 
@@ -99,4 +96,19 @@ async fn run_supervisor(
     let _ = supervisor.run().await;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn healthcheck_defaults_to_the_image_probe_url() {
+        let Cli { command: Commands::Healthcheck { url } } =
+            Cli::parse_from(["argus", "healthcheck"])
+        else {
+            panic!("expected the healthcheck subcommand");
+        };
+        assert_eq!(url, "http://127.0.0.1:8080/health");
+    }
 }

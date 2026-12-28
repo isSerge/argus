@@ -109,8 +109,9 @@ jobs:
           IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
         run: |
           set -euo pipefail
-          docker image inspect --format '{{.Config.User}} {{.Config.Healthcheck.Test}}' "$IMAGE" \
-            | grep -Fx 'nonroot [CMD /usr/local/bin/argus healthcheck]'
+          config=$(docker image inspect --format '{{.Config.User}} {{.Config.Healthcheck.Test}}' "$IMAGE")
+          echo "user/healthcheck: $config"
+          test "$config" = '65532 [CMD /usr/local/bin/argus healthcheck]'
           docker run --rm "$IMAGE" --version
           status=0; docker run --rm "$IMAGE" healthcheck || status=$?
           test "$status" -eq 1

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 - Published images carry SLSA provenance and SBOM attestations, `org.opencontainers.image.*` labels, and a keyless cosign signature; pull requests build and smoke-test the image without publishing.
 - TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): the binary no longer links OpenSSL and the build stage no longer installs it; CI asserts `openssl-sys` stays out of the Linux dependency tree.
+- `reqwest` trusts the system root store again (`rustls-tls-native-roots`, the policy the NATS and RPC clients already use), and enables `http2`, `charset` and `system-proxy` in argus's own feature list instead of inheriting them from `omnihook`.
 
 ### Fixed
 

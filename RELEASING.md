@@ -59,9 +59,11 @@ Create a GitHub Release for `vX.Y.Z` (via the GitHub UI or `gh release create vX
 
 ## Docker images
 
-Pushing a `v*` tag triggers [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml): the image is built natively for `linux/amd64` and `linux/arm64` with SLSA provenance and SBOM attestations and `org.opencontainers.image.*` labels, merged into one multi-arch manifest, **signed keyless** (cosign; the identity is this workflow in this repository), and only then tagged `X.Y.Z`, `X.Y`, and `X` (plus a `sha-<short-sha>` tag) on GHCR at `ghcr.io/<owner>/<repo>`. The job verifies every published tag — it resolves to the signed digest, carries the attestations, and passes `cosign verify` — before reporting success.
+Pushing a `v*` tag, Docker-relevant `main` changes, or `workflow_dispatch` triggers [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml). Images use [Buildx SLSA provenance/SBOM attestations](https://docs.docker.com/build/metadata/attestations/) and [Cosign keyless signing](https://docs.sigstore.dev/cosign/signing/signing_with_containers/) via [GitHub Actions OIDC](https://docs.github.com/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect). The [OCI image-index](https://github.com/opencontainers/image-spec/blob/main/image-index.md) digest is [verified](https://docs.sigstore.dev/cosign/verifying/verify/) before consumer tags are created; platform manifests are outside the signature scope. Internal `build-<run-id>*` tags are unsigned staging artifacts.
 
-To verify a pulled image yourself:
+Consumer tags: `X.Y.Z`, `X.Y`, `X` for `v*` pushes; `latest` and `sha-<short-sha>` for `main`/non-tag publications. `main` publishes only when Docker-relevant paths changed (`src/**`, `crates/**`, `migrations/**`, `Cargo.toml`, `Cargo.lock`, `Dockerfile`, `.dockerignore`, or the workflow file itself); tag and manual runs always build; pull requests build and smoke-test the image on both architectures without publishing.
+
+To verify a pulled image by consumer tag:
 
 ```sh
 cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -69,5 +71,3 @@ cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.
   ghcr.io/<owner>/<repo>:X.Y.Z
 docker buildx imagetools inspect ghcr.io/<owner>/<repo>:X.Y.Z   # per-arch manifests plus attestation manifests (platform unknown/unknown)
 ```
-
-Pushes to `main` publish images tagged `latest` through the same workflow, but only when Docker-relevant paths changed (`src/**`, `crates/**`, `migrations/**`, `Cargo.toml`, `Cargo.lock`, `Dockerfile`, `.dockerignore`, or the workflow file itself). Tag pushes and manual `workflow_dispatch` runs always build; pull requests build and smoke-test the image on both architectures without publishing. Publishing needs no extra manual step once the tag is pushed.

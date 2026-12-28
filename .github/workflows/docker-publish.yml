@@ -68,12 +68,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Force lowercase repository name for GHCR
       - name: Force lowercase repository name
-        run: |
-          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          REPO_LOWER=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
-          echo "REPO_PATH=$OWNER_LOWER/$REPO_LOWER" >> "$GITHUB_ENV"
+        run: echo "REPO_PATH=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -88,6 +84,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ env.REPO_PATH }}
+          tags: type=raw,value=latest,enable=false
 
       - name: Build (single arch)
         uses: docker/build-push-action@v6
@@ -99,14 +96,14 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           load: ${{ github.event_name == 'pull_request' }}
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+          tags: ghcr.io/${{ env.REPO_PATH }}:build-${{ github.run_id }}-${{ matrix.suffix }}
           cache-from: type=gha,scope=${{ matrix.suffix }}
           cache-to: type=gha,scope=${{ matrix.suffix }},mode=max
 
       # Distroless has no shell: HEALTHCHECK must be exec-form and the binary must run on the base's libs.
       - name: Pin image config (non-root user, exec-form HEALTHCHECK)
         env:
-          IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+          IMAGE: ghcr.io/${{ env.REPO_PATH }}:build-${{ github.run_id }}-${{ matrix.suffix }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" != pull_request ]; then docker pull "$IMAGE"; fi
@@ -119,7 +116,7 @@ jobs:
       # Exit codes are the contract: 0 ok, 1 HTTP non-2xx, 2 no answer.
       - name: Probe exit codes at the image boundary
         env:
-          IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+          IMAGE: ghcr.io/${{ env.REPO_PATH }}:build-${{ github.run_id }}-${{ matrix.suffix }}
         run: |
           set -euo pipefail
           expect() { local want=$1; shift; local got=0; "$@" || got=$?; [ "$got" = "$want" ] || { echo "exit $got, wanted $want: $*" >&2; exit 1; }; }
@@ -136,7 +133,7 @@ jobs:
       - name: Pin fresh Compose startup (named volume, healthy)
         if: matrix.suffix == 'amd64'
         env:
-          IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+          IMAGE: ghcr.io/${{ env.REPO_PATH }}:build-${{ github.run_id }}-${{ matrix.suffix }}
           COMPOSE_IMAGE: ghcr.io/isserge/argus-rs:latest
         run: |
           set -euo pipefail
@@ -150,7 +147,7 @@ jobs:
           mount=$(docker inspect argus_app --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Type}}{{end}}{{end}}')
           test "$mount" = volume
 
-  # Tags are minted only after the digest is signed, so no consumer tag is ever live unsigned.
+  # Tags are minted only after the digest is signed and verified.
   merge:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' }}
@@ -165,10 +162,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Force lowercase repository name
-        run: |
-          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          REPO_LOWER=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
-          echo "REPO_PATH=$OWNER_LOWER/$REPO_LOWER" >> "$GITHUB_ENV"
+        run: echo "REPO_PATH=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -177,7 +171,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata
+      - name: Extract consumer tags
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -187,26 +181,26 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha
+            type=sha,enable=${{ github.ref_type != 'tag' }}
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
 
-      - name: Publish (merge, sign the digest, mint tags, verify each)
+      - name: Publish (merge staging, verify and sign the digest, mint consumer tags)
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
           REPO=ghcr.io/$REPO_PATH
-          docker buildx imagetools create -t "$REPO:sha-$GITHUB_SHA" "$REPO:sha-$GITHUB_SHA-amd64" "$REPO:sha-$GITHUB_SHA-arm64"
-          DIGEST=$(docker buildx imagetools inspect "$REPO:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')
+          STAGE="$REPO:build-$GITHUB_RUN_ID"
+          docker buildx imagetools create -t "$STAGE" \
+            "$REPO:build-$GITHUB_RUN_ID-amd64" "$REPO:build-$GITHUB_RUN_ID-arm64"
+          DIGEST=$(docker buildx imagetools inspect "$STAGE" --format '{{.Manifest.Digest}}')
+          docker buildx imagetools inspect "$REPO@$DIGEST" --raw | grep -q '"architecture":"unknown"' \
+            || { echo "$REPO@$DIGEST: no attestation manifests" >&2; exit 1; }
           cosign sign --yes "$REPO@$DIGEST"
+          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp 'https://github.com/${{ github.repository }}/\.github/workflows/docker-publish\.yml@.*' "$REPO@$DIGEST"
           ARGS=()
           while IFS= read -r tag; do [ -n "$tag" ] && ARGS+=("-t" "$tag"); done <<< "$TAGS"
           docker buildx imagetools create "${ARGS[@]}" "$REPO@$DIGEST"
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            docker buildx imagetools inspect "$tag" --raw | grep -q '"architecture":"unknown"' || { echo "$tag: no attestation manifests" >&2; exit 1; }
-            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              --certificate-identity-regexp 'https://github.com/${{ github.repository }}/\.github/workflows/docker-publish\.yml@.*' "$tag"
-          done <<< "$TAGS"

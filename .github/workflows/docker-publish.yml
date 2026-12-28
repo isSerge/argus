@@ -10,7 +10,7 @@ on:
 # Avoid stacking concurrent publishes for the same ref.
 concurrency:
   group: docker-publish-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -97,7 +97,7 @@ jobs:
           provenance: ${{ github.event_name != 'pull_request' }}
           sbom: ${{ github.event_name != 'pull_request' }}
           labels: ${{ steps.meta.outputs.labels }}
-          load: true
+          load: ${{ github.event_name == 'pull_request' }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
           cache-from: type=gha,scope=${{ matrix.suffix }}
@@ -109,6 +109,7 @@ jobs:
           IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
         run: |
           set -euo pipefail
+          if [ "${{ github.event_name }}" != pull_request ]; then docker pull "$IMAGE"; fi
           user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
           healthcheck=$(docker image inspect --format '{{json .Config.Healthcheck}}' "$IMAGE")
           echo "user: $user"; echo "healthcheck: $healthcheck"
@@ -131,7 +132,7 @@ jobs:
           expect 1 docker run --rm --network host "$IMAGE" healthcheck http://127.0.0.1:18080/missing
           expect 0 docker run --rm --network host -e HTTP_PROXY=http://127.0.0.1:9 "$IMAGE" healthcheck http://127.0.0.1:18080/
 
-  # Keyless signing: the GitHub OIDC token (`id-token: write`) is the cosign identity.
+  # Tags are minted only after the digest is signed, so no consumer tag is ever live unsigned.
   merge:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' }}
@@ -142,9 +143,6 @@ jobs:
       packages: write
       id-token: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -173,27 +171,24 @@ jobs:
             type=semver,pattern={{major}}
             type=sha
 
-      - name: Merge into multi-arch manifest
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
-          AMD64: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-amd64
-          ARM64: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-arm64
-        run: |
-          set -euo pipefail
-          ARGS=()
-          while IFS= read -r tag; do
-            [ -n "$tag" ] && ARGS+=("-t" "$tag")
-          done <<< "$TAGS"
-          docker buildx imagetools create "${ARGS[@]}" "$AMD64" "$ARM64"
-
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
 
-      - name: Sign merged tags (keyless)
+      - name: Publish (merge, sign the digest, mint tags, verify each)
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
+          REPO=ghcr.io/$REPO_PATH
+          docker buildx imagetools create -t "$REPO:sha-$GITHUB_SHA" "$REPO:sha-$GITHUB_SHA-amd64" "$REPO:sha-$GITHUB_SHA-arm64"
+          DIGEST=$(docker buildx imagetools inspect "$REPO:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')
+          cosign sign --yes "$REPO@$DIGEST"
+          ARGS=()
+          while IFS= read -r tag; do [ -n "$tag" ] && ARGS+=("-t" "$tag"); done <<< "$TAGS"
+          docker buildx imagetools create "${ARGS[@]}" "$REPO@$DIGEST"
           while IFS= read -r tag; do
-            [ -n "$tag" ] && cosign sign --yes "$tag"
+            [ -n "$tag" ] || continue
+            docker buildx imagetools inspect "$tag" --raw | grep -q '"architecture":"unknown"' || { echo "$tag: no attestation manifests" >&2; exit 1; }
+            cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp 'https://github.com/${{ github.repository }}/\.github/workflows/docker-publish\.yml@.*' "$tag"
           done <<< "$TAGS"

@@ -140,6 +140,8 @@ jobs:
         run: |
           set -euo pipefail
           cp .env.example .env
+          # Fresh checkout tracks only configs/*.example.yaml; seed the real stdout example.
+          cp examples/1_basic_eth_transfer/{actions,monitors}.yaml configs/
           docker tag "$IMAGE" "$COMPOSE_IMAGE"
           trap 'docker compose down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
           if ! docker compose up --wait --wait-timeout 180; then

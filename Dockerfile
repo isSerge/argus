@@ -15,14 +15,15 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 WORKDIR /app
 COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json --features nats
+ARG FEATURES=nats
+RUN cargo chef cook --release --recipe-path recipe.json --features "${FEATURES}"
 
 # ---- Application Builder ----
 FROM builder AS app_builder
 WORKDIR /app
 COPY . .
 ENV SQLX_OFFLINE=true
-RUN cargo build --release --bin argus --features nats
+RUN cargo build --release --bin argus --features "${FEATURES}"
 # The one writable path in the final image; `--chown` on COPY needs it to exist here.
 RUN mkdir /app/data
 

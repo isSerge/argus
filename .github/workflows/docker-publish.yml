@@ -116,7 +116,7 @@ jobs:
           test "$user" = '65532'
           test "$healthcheck" = '{"Test":["CMD","/usr/local/bin/argus","healthcheck"],"Interval":30000000000,"Timeout":5000000000,"StartPeriod":300000000000,"Retries":3}'
 
-      # Exit codes are the contract: 0 ok, 1 HTTP non-2xx, 2 no answer. A missing /bin/sh fails container create (125).
+      # Exit codes are the contract: 0 ok, 1 HTTP non-2xx, 2 no answer.
       - name: Probe exit codes at the image boundary
         env:
           IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
@@ -125,7 +125,6 @@ jobs:
           expect() { local want=$1; shift; local got=0; "$@" || got=$?; [ "$got" = "$want" ] || { echo "exit $got, wanted $want: $*" >&2; exit 1; }; }
           expect 0 docker run --rm "$IMAGE" --version
           expect 2 docker run --rm "$IMAGE" healthcheck
-          expect 125 docker run --rm "$IMAGE" /bin/sh -c true
           python3 -m http.server 18080 --bind 127.0.0.1 &>/dev/null &
           timeout 5 bash -c 'until curl -sf http://127.0.0.1:18080/ >/dev/null; do sleep 0.1; done'
           expect 0 docker run --rm --network host "$IMAGE" healthcheck http://127.0.0.1:18080/

@@ -1,0 +1,10 @@
+version: 2
+# The runtime base is digest-pinned so provenance names it; Dependabot moves the digest
+# when the tag does. The builder image follows rust-toolchain.toml (unit.yml parity check).
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: rust

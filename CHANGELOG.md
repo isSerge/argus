@@ -23,11 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Monitor write endpoints return `2xx` for a persisted change instead of `500` when the supervisor has stopped; monitor and action writes log the lost reload (`warn`), including writes that finish while the supervisor is shutting down.
 - `shutdown_timeout` now also bounds the final state flush, which gets at least a quarter of it; before, the flush was unbounded after an immediate abort. Raise it if you sized it for a slow outbox drain.
 - Match payloads carry `decoded_call` whenever the calldata decodes against an address-linked or global ABI, regardless of the matching monitor; previously it depended on monitor evaluation order (wire-additive).
-- Container image is built on `gcr.io/distroless/cc-debian12:nonroot` — no shell or package manager, runs as uid 65532 (Linux bind mounts of `data/` must be writable by it).
+- Container image is built on `gcr.io/distroless/cc-debian13:nonroot`, digest-pinned (Dependabot moves the digest) — no shell or package manager, runs as uid 65532 (Linux bind mounts of `data/` must be writable by it).
 - Image `HEALTHCHECK` runs `argus healthcheck` against `/health` (was `curl`), naming the URL explicitly; `docker-compose.yml` inherits the image's probe. `/ready` stays available to orchestrator readiness gates as `argus healthcheck http://127.0.0.1:8080/ready`.
 - Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 - Published images carry SLSA provenance and SBOM attestations, `org.opencontainers.image.*` labels, and a keyless cosign signature; pull requests build and smoke-test the image without publishing.
-- TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): no OpenSSL in the binary or the image build, and CI asserts `openssl-sys` stays out of the Linux dependency tree.
+- TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): the binary no longer links OpenSSL and the build stage no longer installs it; CI asserts `openssl-sys` stays out of the Linux dependency tree.
 
 ### Fixed
 

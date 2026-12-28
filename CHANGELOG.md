@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Monitor write endpoints return `2xx` for a persisted change instead of `500` when the supervisor has stopped; monitor and action writes log the lost reload (`warn`), including writes that finish while the supervisor is shutting down.
 - `shutdown_timeout` now also bounds the final state flush, which gets at least a quarter of it; before, the flush was unbounded after an immediate abort. Raise it if you sized it for a slow outbox drain.
 - Match payloads carry `decoded_call` whenever the calldata decodes against an address-linked or global ABI, regardless of the matching monitor; previously it depended on monitor evaluation order (wire-additive).
+- Container image is built on `gcr.io/distroless/cc-debian12:nonroot` — no shell or package manager, runs as uid 65532 (Linux bind mounts of `data/` must be writable by it).
+- Image `HEALTHCHECK` runs `argus healthcheck` against `/ready` (was `curl` against `/health`); `docker-compose.yml` inherits it.
+- Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 
 ### Fixed
 

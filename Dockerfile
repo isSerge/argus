@@ -1,57 +1,40 @@
 # ---- Chef ----
 # Toolchain pinned to 1.99.0, exact match to rust-toolchain.toml
 FROM rust:1.99.0-bookworm AS chef
-# Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-# Install cargo-chef
 RUN cargo install cargo-chef
 
 # ---- Planner ----
 FROM chef AS planner
 WORKDIR /app
 COPY . .
-# Compute a lock-like file for dependencies
 RUN cargo chef prepare --recipe-path recipe.json
 
 # ---- Builder ----
 FROM chef AS builder
 WORKDIR /app
 COPY --from=planner /app/recipe.json recipe.json
-# Build dependencies - this is the caching Docker layer
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json --features nats
 
 # ---- Application Builder ----
 FROM builder AS app_builder
 WORKDIR /app
 COPY . .
-# Build the application binary.
 ENV SQLX_OFFLINE=true
-RUN cargo build --release --bin argus
+RUN cargo build --release --bin argus --features nats
+# The one writable path in the final image; `--chown` on COPY needs it to exist here.
+RUN mkdir /app/data
 
 # ---- Final Image ----
-FROM debian:bookworm-slim
-RUN groupadd --system --gid 1001 appuser && \
-    useradd --system --uid 1001 --gid 1001 appuser
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libssl3 \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+# glibc + CA certificates, no shell; same Debian release as the builder so the libc matches.
+FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
-# Copy the application binary
+COPY --from=app_builder --chown=nonroot:nonroot /app/data /app/data
 COPY --from=app_builder /app/target/release/argus /usr/local/bin/
-# Copy the migrations directory needed by sqlx at runtime.
-COPY migrations /app/migrations
-# Use a non-root user to run the application
-RUN chown -R appuser:appuser /app
-USER appuser
-# Liveness probe: reports unhealthy if the HTTP API server fails to answer /health or returns 503
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD curl -sf http://127.0.0.1:${ARGUS_HEALTHCHECK_PORT:-8080}/health || exit 1
-
-# Set the entrypoint
+HEALTHCHECK --interval=30s --timeout=5s --start-period=1m --retries=3 CMD ["/usr/local/bin/argus", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/argus"]

@@ -9,3 +9,18 @@ Dockerfile
 # Cargo
 /target
 **/.DS_Store
+
+# Secrets and local state
+.env
+data
+
+# Not part of the build
+.github
+benchmarks
+design
+docs
+examples
+tests
+abis
+configs
+banner.png

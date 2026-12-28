@@ -74,17 +74,17 @@ The image is distroless — no shell or package manager — and runs as uid `655
 
 ### Health Checks
 
-The image defines a Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=1m --retries=3`) that runs `argus healthcheck`: one `GET` against `http://127.0.0.1:8080/ready` (see the [Readiness Check endpoint](rest_api.md#readiness-check)). It exits non-zero — printing the status and body, or the transport error, to stderr — when `/ready` answers `503` or does not answer at all; after 3 consecutive failures the container is reported `unhealthy`. The HTTP API server must be enabled for the probe to succeed: set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable).
+The image defines a Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=5m --retries=3`) that runs `argus healthcheck` with an explicit URL: one `GET` against `http://127.0.0.1:8080/health` (see the [Health Check endpoint](rest_api.md#health-check)). It exits non-zero — printing the status and body, or the transport error, to stderr — when `/health` answers `503` or does not answer at all; after 3 consecutive failures the container is reported `unhealthy`. The HTTP API server must be enabled for the probe to succeed: set `api_key` in `app.yaml` (or the `ARGUS_API_KEY` environment variable).
 
 The probe URL is a plain argument of `argus healthcheck [URL]`, so if `listen_address` uses a non-default port, override the probe command rather than an environment variable — in `docker-compose.yml`:
 
 ```yaml
 healthcheck:
-  test: ["CMD", "/usr/local/bin/argus", "healthcheck", "http://127.0.0.1:9090/ready"]
+  test: ["CMD", "/usr/local/bin/argus", "healthcheck", "http://127.0.0.1:9090/health"]
 ```
 
 or as `HEALTHCHECK CMD ["/usr/local/bin/argus", "healthcheck", "<url>"]` in a derived image. The image has no shell, so the same command is also how you check a container by hand: `docker exec argus_app /usr/local/bin/argus healthcheck`.
 
-The image probes `/ready` rather than `/health` on purpose. `/health` also checks the database, so a database outage would mark the container `unhealthy` — and under restart-on-unhealthy supervision that restarts Argus, re-running migrations without healing anything. Keep `/health` for monitoring that should reflect database state (uptime checkers, load-balancer checks): it answers `503` while the database is down or the ingestor is stale.
+The image probes `/health`, not `/ready`, because Docker's `HEALTHCHECK` is what restart-on-unhealthy supervision (Swarm, autoheal) acts on, so it has to be a liveness signal: `/health` follows the poll loop and tolerates startup for `health_staleness_threshold_secs`, while `/ready` answers `503` until the first block is processed and again whenever the chain is idle — states a restart cannot heal, which would turn a slow or quiet chain into a restart loop. Use `/ready` for orchestrator readiness gates instead: `argus healthcheck http://127.0.0.1:8080/ready` (or an `httpGet` probe on that path).
 
 For orchestrators that run their own probes, `GET /ready` is the recommended readiness endpoint: it returns `503` until Argus has processed its first block, and reverts to `503` if the ingestor stops making progress. Note that progress is measured send-side — when the ingestor forwards a block to the processing pipeline — slightly ahead of durable DB commit. Progress stalls caused by upstream (a frozen RPC head or quiet chain) surface on `/ready` rather than `/health`, since restarting cannot heal them. Only these stalls stay on `/ready` alone: persistent RPC errors prevent poll cycles from completing at all, so `/health` also trips after `server.health_staleness_threshold_secs`.

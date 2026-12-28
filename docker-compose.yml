@@ -10,7 +10,7 @@ services:
     # It points to the config directory mounted via the volumes section.
     command: run --config-dir /app/configs
 
-    # Probe is inherited from the image's HEALTHCHECK (`argus healthcheck` → /ready).
+    # Probe is inherited from the image's HEALTHCHECK (`argus healthcheck` → /health).
 
     # Loads environment variables from a .env file in the same directory
     env_file:

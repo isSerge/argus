@@ -32,5 +32,5 @@ FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
 COPY --from=app_builder --chown=nonroot:nonroot /app/data /app/data
 COPY --from=app_builder /app/target/release/argus /usr/local/bin/
-HEALTHCHECK --interval=30s --timeout=5s --start-period=1m --retries=3 CMD ["/usr/local/bin/argus", "healthcheck"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD ["/usr/local/bin/argus", "healthcheck", "http://127.0.0.1:8080/health"]
 ENTRYPOINT ["/usr/local/bin/argus"]

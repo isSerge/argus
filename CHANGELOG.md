@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stateful `/health` and `/ready` HTTP probes and a container `HEALTHCHECK` (#264).
 - `${VAR}` environment variable interpolation for RPC URLs in `app.yaml` and example configs (#252, #253).
 - Transaction type exposed in the Rhai monitor context (#250).
-- `argus healthcheck [URL]` container probe: one GET (default `http://127.0.0.1:8080/ready`), non-zero exit with the status body or transport error on failure.
+- `argus healthcheck [URL]` container probe: one GET (default `http://127.0.0.1:8080/health`), non-zero exit with the status body or transport error on failure.
 
 ### Changed
 
@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `shutdown_timeout` now also bounds the final state flush, which gets at least a quarter of it; before, the flush was unbounded after an immediate abort. Raise it if you sized it for a slow outbox drain.
 - Match payloads carry `decoded_call` whenever the calldata decodes against an address-linked or global ABI, regardless of the matching monitor; previously it depended on monitor evaluation order (wire-additive).
 - Container image is built on `gcr.io/distroless/cc-debian12:nonroot` — no shell or package manager, runs as uid 65532 (Linux bind mounts of `data/` must be writable by it).
-- Image `HEALTHCHECK` runs `argus healthcheck` against `/ready` (was `curl` against `/health`); `docker-compose.yml` inherits it.
+- Image `HEALTHCHECK` runs `argus healthcheck` against `/health` (was `curl`), naming the URL explicitly; `docker-compose.yml` inherits the image's probe. `/ready` stays available to orchestrator readiness gates as `argus healthcheck http://127.0.0.1:8080/ready`.
 - Image is built with the `nats` feature and no longer ships `migrations/` (embedded at compile time).
 - Published images carry SLSA provenance and SBOM attestations, `org.opencontainers.image.*` labels, and a keyless cosign signature; pull requests build and smoke-test the image without publishing.
 - TLS is rustls end to end (`omnihook` ≥ 0.1.3 drops `native-tls` too): no OpenSSL in the binary or the image build, and CI asserts `openssl-sys` stays out of the Linux dependency tree.

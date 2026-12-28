@@ -104,14 +104,18 @@ jobs:
           cache-to: type=gha,scope=${{ matrix.suffix }},mode=max
 
       # Distroless has no shell: HEALTHCHECK must be exec-form and the binary must run on the base's libs.
+      # The JSON pin covers target, cadence and grace period in one string.
       - name: Smoke test image
         env:
           IMAGE: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
         run: |
           set -euo pipefail
-          config=$(docker image inspect --format '{{.Config.User}} {{.Config.Healthcheck.Test}}' "$IMAGE")
-          echo "user/healthcheck: $config"
-          test "$config" = '65532 [CMD /usr/local/bin/argus healthcheck]'
+          user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
+          healthcheck=$(docker image inspect --format '{{json .Config.Healthcheck}}' "$IMAGE")
+          echo "user: $user"
+          echo "healthcheck: $healthcheck"
+          test "$user" = '65532'
+          test "$healthcheck" = '{"Test":["CMD","/usr/local/bin/argus","healthcheck","http://127.0.0.1:8080/health"],"Interval":30000000000,"Timeout":5000000000,"StartPeriod":300000000000,"Retries":3}'
           docker run --rm "$IMAGE" --version
           status=0; docker run --rm "$IMAGE" healthcheck || status=$?
           test "$status" -eq 1

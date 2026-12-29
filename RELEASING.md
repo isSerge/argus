@@ -17,13 +17,6 @@ Checklist for cutting a release of Argus. Work happens on `main`.
    cargo check -p argus
    ```
 
-3. Update `CHANGELOG.md`: rename the `## [Unreleased]` section to `## [X.Y.Z] - YYYY-MM-DD`, open a fresh empty `## [Unreleased]` above it, and update the reference links at the bottom:
-
-   ```markdown
-   [Unreleased]: https://github.com/isSerge/argus/compare/vX.Y.Z...HEAD
-   [X.Y.Z]: https://github.com/isSerge/argus/releases/tag/vX.Y.Z
-   ```
-
 ## 2. Pre-release checks
 
 Run the full gate before tagging:
@@ -41,7 +34,7 @@ cargo nextest run --workspace --all-features
 1. Commit the release changes:
 
    ```sh
-   git add Cargo.toml Cargo.lock CHANGELOG.md
+   git add Cargo.toml Cargo.lock
    git commit -m "chore: release vX.Y.Z"
    ```
 
@@ -55,7 +48,7 @@ cargo nextest run --workspace --all-features
 
 ## 4. GitHub Release
 
-Create a GitHub Release for `vX.Y.Z` (via the GitHub UI or `gh release create vX.Y.Z`) and paste the matching `CHANGELOG.md` section as the release notes.
+Create a GitHub Release for `vX.Y.Z` (via the GitHub UI or `gh release create vX.Y.Z`). Generate draft notes from conventional commit titles since the previous tag, then curate them: group user-visible changes, highlight breaking changes and migrations, and omit internal-only changes.
 
 ## Docker images
 

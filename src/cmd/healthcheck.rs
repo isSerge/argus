@@ -62,8 +62,19 @@ pub async fn run(url: String) -> ExitCode {
 
 /// Ok only on a 2xx answer; redirects are not followed (the probe is one GET).
 pub async fn execute(url: String) -> Result<(), HealthcheckError> {
-    let client = client(PROBE_TIMEOUT).map_err(|err| HealthcheckError::transport(&url, err))?;
-    execute_with(&client, url).await
+    execute_with_timeout(url, PROBE_TIMEOUT).await
+}
+
+/// Sole `client()` call site; the tests below shorten the deadline through this parameter.
+async fn execute_with_timeout(url: String, timeout: Duration) -> Result<(), HealthcheckError> {
+    let client = client(timeout).map_err(|err| HealthcheckError::transport(&url, err))?;
+    let response =
+        client.get(&url).send().await.map_err(|err| HealthcheckError::transport(&url, err))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    Err(HealthcheckError::http(&url, status))
 }
 
 fn client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
@@ -72,16 +83,6 @@ fn client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
-}
-
-async fn execute_with(client: &reqwest::Client, url: String) -> Result<(), HealthcheckError> {
-    let response =
-        client.get(&url).send().await.map_err(|err| HealthcheckError::transport(&url, err))?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    Err(HealthcheckError::http(&url, status))
 }
 
 #[cfg(test)]
@@ -99,25 +100,22 @@ mod tests {
         assert_eq!(probe_url(Some("9090")), "http://127.0.0.1:9090/health");
     }
 
-    async fn probe(server: &Server, path: &str) -> Result<(), HealthcheckError> {
-        let client = client(DEADLINE).expect("client");
-        execute_with(&client, format!("{}{path}", server.url())).await
-    }
-
     #[tokio::test]
-    async fn two_xx_is_ok() {
+    async fn execute_is_ok_on_2xx() {
         let mut server = Server::new_async().await;
         server.mock("GET", "/health").with_status(200).create_async().await;
-        probe(&server, "/health").await.expect("2xx is ok");
+
+        execute(format!("{}/health", server.url())).await.expect("2xx is ok");
     }
 
     #[tokio::test]
     async fn non_2xx_exits_1_with_status_only() {
         let mut server = Server::new_async().await;
         server.mock("GET", "/health").with_status(503).create_async().await;
+        let url = format!("{}/health", server.url());
 
-        let url = format!("{}{path}", server.url(), path = "/health");
-        let err = execute_with(&client(DEADLINE).expect("client"), url.clone()).await.unwrap_err();
+        let err = execute_with_timeout(url.clone(), DEADLINE).await.unwrap_err();
+
         assert_eq!(format!("{err}"), format!("{url}: 503 Service Unavailable"));
         assert_eq!(err.exit_code(), ExitCode::from(1));
     }
@@ -125,6 +123,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_are_not_followed() {
         let mut server = Server::new_async().await;
+        // Followed, the redirect would land here and read as healthy.
         server.mock("GET", "/elsewhere").with_status(200).create_async().await;
         server
             .mock("GET", "/health")
@@ -132,10 +131,11 @@ mod tests {
             .with_header("location", &format!("{}/elsewhere", server.url()))
             .create_async()
             .await;
+        let url = format!("{}/health", server.url());
 
-        let err = probe(&server, "/health").await.unwrap_err();
-        let rendered = format!("{err}");
-        assert!(rendered.contains("302 Found"), "{rendered}");
+        let err = execute_with_timeout(url.clone(), DEADLINE).await.unwrap_err();
+
+        assert_eq!(format!("{err}"), format!("{url}: 302 Found"));
         assert_eq!(err.exit_code(), ExitCode::from(1));
     }
 
@@ -152,12 +152,31 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        let client = client(DEADLINE).unwrap();
-        let err = execute_with(&client, format!("http://{addr}/health")).await.unwrap_err();
+        let err =
+            execute_with_timeout(format!("http://{addr}/health"), DEADLINE).await.unwrap_err();
         staller.abort();
+
         let rendered = format!("{err}");
         assert!(rendered.contains("operation timed out"), "{rendered}");
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         assert_eq!(err.exit_code(), ExitCode::from(2));
+    }
+
+    #[tokio::test]
+    async fn refused_connection_exits_2_with_the_url_once_and_the_os_chain() {
+        // The OS connect producer (reqwest → hyper-util → OS), not the reqwest timer.
+        // Released port: the OS refuses connects on it.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/health", listener.local_addr().unwrap());
+        drop(listener);
+
+        let err = execute_with_timeout(url.clone(), DEADLINE).await.unwrap_err();
+
+        let rendered = format!("{err}");
+        assert_eq!(err.exit_code(), ExitCode::from(2));
+        assert!(rendered.starts_with(&format!("{url}: ")), "{rendered}");
+        // `without_url()`: the URL appears only in the prefix, never again from the chain.
+        assert_eq!(rendered.matches(url.as_str()).count(), 1, "{rendered}");
+        assert!(rendered.contains("tcp connect error"), "{rendered}");
     }
 }

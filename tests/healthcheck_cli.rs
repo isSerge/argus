@@ -2,7 +2,13 @@
 //! `HEALTHCHECK` consumes, so they are pinned at the process boundary, not via the
 //! library seam (`src/cmd/healthcheck.rs` tests).
 
-use tokio::{net::TcpListener, process::Command};
+use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    process::Command,
+};
 
 fn argus() -> Command {
     // stderr is the probe's line alone, whatever the developer's shell exports.
@@ -17,7 +23,7 @@ async fn dead_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-async fn probe(url: &str) -> std::process::Output {
+async fn probe(url: &str) -> Output {
     argus().arg("healthcheck").arg(url).output().await.unwrap()
 }
 
@@ -88,5 +94,44 @@ async fn positional_url_wins_over_the_port_knob() {
         .unwrap();
 
     assert_eq!(out.status.code(), Some(0));
+    mock.assert();
+}
+
+/// Accepts and holds every connection: a misrouted probe stalls here instead of erroring.
+async fn recording_proxy() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    tokio::spawn(async move {
+        let mut held = Vec::<TcpStream>::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+    (url, hits)
+}
+
+#[tokio::test]
+async fn proxy_env_does_not_reroute_the_probe() {
+    let mut server = mockito::Server::new_async().await;
+    let mock = server.mock("GET", "/health").with_status(200).expect(1).create_async().await;
+    let (proxy, hits) = recording_proxy().await;
+
+    // hyper_util get_first_env returns the first *set* variable: set-to-empty shadows an
+    // ambient lowercase one, and an empty NO_PROXY exempts no host.
+    let out = argus()
+        .arg("healthcheck")
+        .arg(format!("{}/health", server.url()))
+        .env("HTTP_PROXY", &proxy)
+        .env("ALL_PROXY", "")
+        .env("NO_PROXY", "")
+        .output()
+        .await
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "probe reached the proxy");
     mock.assert();
 }

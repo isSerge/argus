@@ -8,6 +8,11 @@ use thiserror::Error;
 /// Inside Docker's `HEALTHCHECK --timeout=5s`, above the server's 3 s DB probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// Liveness, not readiness: `HEALTHCHECK` is a restart signal, and `ready`
+/// (`crates/argus-api/src/http_server/health.rs`) answers 503 before the first block
+/// and on an idle chain — states a restart cannot heal. Readiness gates pass that URL.
+const DEFAULT_PATH: &str = "/health";
+
 /// Default target of the image probe. The exec-form `HEALTHCHECK` cannot expand
 /// env, but the container env reaches the process: `ARGUS_HEALTHCHECK_PORT` steers it.
 pub fn default_url() -> String {
@@ -16,7 +21,7 @@ pub fn default_url() -> String {
 
 fn probe_url(port: Option<&str>) -> String {
     let port = port.filter(|port| !port.is_empty()).unwrap_or("8080");
-    format!("http://127.0.0.1:{port}/health")
+    format!("http://127.0.0.1:{port}{DEFAULT_PATH}")
 }
 
 /// A failed probe: the stderr line and the exit code a supervisor reads.

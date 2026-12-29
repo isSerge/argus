@@ -1,7 +1,7 @@
 //! Container probe: one GET, verdict in the exit code — `1` for an HTTP
 //! non-2xx answer, `2` for no answer at all — so supervisors never parse stderr.
 
-use std::time::Duration;
+use std::{process::ExitCode, time::Duration};
 
 use thiserror::Error;
 
@@ -24,17 +24,17 @@ fn probe_url(port: Option<&str>) -> String {
 #[error("{message}")]
 pub struct HealthcheckError {
     message: String,
-    exit_code: i32,
+    exit_code: ExitCode,
 }
 
 impl HealthcheckError {
     /// `1` for an HTTP answer, `2` for no answer.
-    pub fn exit_code(&self) -> i32 {
+    pub fn exit_code(&self) -> ExitCode {
         self.exit_code
     }
 
     fn http(url: &str, status: reqwest::StatusCode) -> Self {
-        Self { message: format!("{url}: {status}"), exit_code: 1 }
+        Self { message: format!("{url}: {status}"), exit_code: ExitCode::from(1) }
     }
 
     /// Keeps the whole source chain — the one line Docker's health log stores.
@@ -45,7 +45,18 @@ impl HealthcheckError {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(": ");
-        Self { message: format!("{url}: {chain}"), exit_code: 2 }
+        Self { message: format!("{url}: {chain}"), exit_code: ExitCode::from(2) }
+    }
+}
+
+/// CLI entry point; the only stderr write in this module.
+pub async fn run(url: String) -> ExitCode {
+    match execute(url).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            err.exit_code()
+        }
     }
 }
 
@@ -108,7 +119,7 @@ mod tests {
         let url = format!("{}{path}", server.url(), path = "/health");
         let err = execute_with(&client(DEADLINE).expect("client"), url.clone()).await.unwrap_err();
         assert_eq!(format!("{err}"), format!("{url}: 503 Service Unavailable"));
-        assert_eq!(err.exit_code(), 1);
+        assert_eq!(err.exit_code(), ExitCode::from(1));
     }
 
     #[tokio::test]
@@ -125,7 +136,7 @@ mod tests {
         let err = probe(&server, "/health").await.unwrap_err();
         let rendered = format!("{err}");
         assert!(rendered.contains("302 Found"), "{rendered}");
-        assert_eq!(err.exit_code(), 1);
+        assert_eq!(err.exit_code(), ExitCode::from(1));
     }
 
     #[tokio::test]
@@ -147,6 +158,6 @@ mod tests {
         let rendered = format!("{err}");
         assert!(rendered.contains("operation timed out"), "{rendered}");
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        assert_eq!(err.exit_code(), 2);
+        assert_eq!(err.exit_code(), ExitCode::from(2));
     }
 }

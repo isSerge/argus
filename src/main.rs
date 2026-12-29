@@ -28,7 +28,10 @@ enum Commands {
     /// Performs a dry run of a single monitor over a specified block range.
     DryRun(DryRunArgs),
     /// Probes a running instance and exits non-zero unless it answers 2xx.
-    Healthcheck { url: Option<String> },
+    Healthcheck {
+        /// Target URL override (default: http://127.0.0.1:<ARGUS_HEALTHCHECK_PORT or 8080>/health, built by `healthcheck::probe_url`; must be absolute)
+        url: Option<String>,
+    },
 }
 
 /// Parses the start block argument, which can be either "latest", positive or

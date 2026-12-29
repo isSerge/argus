@@ -1,5 +1,6 @@
 //! Container probe: one GET, verdict in the exit code — `1` HTTP non-2xx, `2` no answer,
 //! `3` bad `ARGUS_HEALTHCHECK_PORT` (nothing sent) — supervisors never parse stderr.
+//! `2` is also clap's usage-error code and the code for an unparseable URL argument.
 
 use std::{process::ExitCode, time::Duration};
 

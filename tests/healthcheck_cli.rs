@@ -1,6 +1,4 @@
-//! Drives the real binary: the process exit code and stderr line are what Docker's
-//! `HEALTHCHECK` consumes, so they are pinned at the process boundary, not via the
-//! library seam (`src/cmd/healthcheck.rs` tests).
+//! Process boundary: exit code and stderr are what Docker's `HEALTHCHECK` consumes.
 
 use std::process::Output;
 use std::sync::Arc;
@@ -11,13 +9,13 @@ use tokio::{
 };
 
 fn argus() -> Command {
-    // stderr is the probe's line alone, whatever the developer's shell exports.
+    // stderr is the probe's line alone regardless of the shell's RUST_LOG.
     let mut command = Command::new(env!("CARGO_BIN_EXE_argus"));
     command.env("RUST_LOG", "off").kill_on_drop(true);
     command
 }
 
-/// A loopback port with nothing listening: bound, read, released.
+/// A loopback port nothing listens on.
 async fn dead_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     listener.local_addr().unwrap().port()
@@ -84,7 +82,7 @@ async fn positional_url_wins_over_the_port_knob() {
     let mock = server.mock("GET", "/health").with_status(200).expect(1).create_async().await;
     let url = format!("{}/health", server.url());
 
-    // Garbage knob: consulted, it would exit 3 (`a_knob_that_is_not_a_port_exits_3_without_sending`).
+    // A garbage knob proves it is never consulted (cf. `a_knob_that_is_not_a_port_exits_3_without_sending`).
     let out = argus()
         .arg("healthcheck")
         .arg(&url)
@@ -113,7 +111,7 @@ async fn a_knob_that_is_not_a_port_exits_3_without_sending() {
     );
 }
 
-/// Accepts and holds every connection: a misrouted probe stalls here instead of erroring.
+/// Holds every connection: a misrouted probe stalls here instead of erroring.
 async fn recording_proxy() -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -135,8 +133,8 @@ async fn proxy_env_does_not_reroute_the_probe() {
     let mock = server.mock("GET", "/health").with_status(200).expect(1).create_async().await;
     let (proxy, hits) = recording_proxy().await;
 
-    // hyper_util get_first_env returns the first *set* variable: set-to-empty shadows an
-    // ambient lowercase one, and an empty NO_PROXY exempts no host.
+    // hyper_util `get_first_env` returns the first *set* var: empty shadows an ambient
+    // lowercase one, and an empty NO_PROXY exempts no host.
     let out = argus()
         .arg("healthcheck")
         .arg(format!("{}/health", server.url()))

@@ -1,21 +1,23 @@
-//! Container probe: one GET, verdict in the exit code — `1` for an HTTP
-//! non-2xx answer, `2` for no answer at all, `3` for a bad `ARGUS_HEALTHCHECK_PORT`
-//! (nothing was sent) — so supervisors never parse stderr.
+//! Container probe: one GET, verdict in the exit code — `1` HTTP non-2xx, `2` no answer,
+//! `3` bad `ARGUS_HEALTHCHECK_PORT` (nothing sent) — supervisors never parse stderr.
 
 use std::{process::ExitCode, time::Duration};
 
+use argus_api::http_server::DB_PROBE_TIMEOUT;
 use reqwest::StatusCode;
 use thiserror::Error;
 
-/// Inside Docker's `HEALTHCHECK --timeout=5s`, above the server's 3 s DB probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Liveness, not readiness: `HEALTHCHECK` is a restart signal, and `ready`
-/// (`crates/argus-api/src/http_server/health.rs`) answers 503 before the first block
-/// and on an idle chain — states a restart cannot heal. Readiness gates pass that URL.
+// Hung DB must answer 503 before the client gives up (else exit 2 masks it); Docker kills the probe at 5 s.
+const _: () = assert!(DB_PROBE_TIMEOUT.as_secs() < PROBE_TIMEOUT.as_secs());
+const _: () = assert!(PROBE_TIMEOUT.as_secs() < 5);
+
+/// Liveness, not readiness: `HEALTHCHECK` is a restart signal and `health::ready` is 503
+/// before the first block and on an idle chain — states a restart cannot heal.
 const DEFAULT_PATH: &str = "/health";
 
-/// A failed probe: the stderr line and the exit code a supervisor reads.
+/// Stderr line + exit code.
 #[derive(Debug, Error)]
 #[error("{message}")]
 pub struct HealthcheckError {
@@ -37,7 +39,7 @@ impl HealthcheckError {
         Self { message: format!("{url}: {status}"), exit_code: ExitCode::from(1) }
     }
 
-    /// Keeps the whole source chain — the one line Docker's health log stores.
+    /// Whole source chain: Docker's health log stores one line.
     fn transport(url: &str, err: reqwest::Error) -> Self {
         let err = err.without_url();
         let chain =
@@ -57,9 +59,7 @@ fn target(url: Option<String>) -> Result<String, HealthcheckError> {
     }
 }
 
-/// The exec-form `HEALTHCHECK` cannot expand env, but the container env reaches the
-/// process: `ARGUS_HEALTHCHECK_PORT` steers the default. Empty means 8080; anything
-/// else must be a port — a typo is loud, never a fallback.
+/// Exec-form `HEALTHCHECK` cannot expand env, so the binary reads the knob.
 fn probe_url(port: Option<&str>) -> Result<String, HealthcheckError> {
     let port = match port.filter(|port| !port.is_empty()) {
         None => 8080,
@@ -72,7 +72,7 @@ fn probe_url(port: Option<&str>) -> Result<String, HealthcheckError> {
     Ok(format!("http://127.0.0.1:{port}{DEFAULT_PATH}"))
 }
 
-/// CLI entry point; the only stderr write in this module.
+/// CLI entry point.
 pub async fn run(url: Option<String>) -> ExitCode {
     let verdict = match target(url) {
         Ok(url) => execute(url).await,
@@ -87,12 +87,12 @@ pub async fn run(url: Option<String>) -> ExitCode {
     }
 }
 
-/// Ok only on a 2xx answer; redirects are not followed (the probe is one GET).
+/// Ok only on 2xx.
 pub async fn execute(url: String) -> Result<(), HealthcheckError> {
     execute_with_timeout(url, PROBE_TIMEOUT).await
 }
 
-/// Sole `client()` call site; the tests below shorten the deadline through this parameter.
+/// The only `client()` call site; tests vary the deadline only.
 async fn execute_with_timeout(url: String, timeout: Duration) -> Result<(), HealthcheckError> {
     let client = client(timeout).map_err(|err| HealthcheckError::transport(&url, err))?;
     let response =
@@ -161,7 +161,7 @@ mod tests {
     #[tokio::test]
     async fn redirects_are_not_followed() {
         let mut server = Server::new_async().await;
-        // Followed, the redirect would land here and read as healthy.
+        // A followed redirect would land here and read as healthy.
         server.mock("GET", "/elsewhere").with_status(200).create_async().await;
         server
             .mock("GET", "/health")
@@ -180,7 +180,6 @@ mod tests {
     async fn stalled_server_exits_2_at_the_deadline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        // Holds every connection open without answering.
         let staller = tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((stream, _)) = listener.accept().await {
@@ -201,8 +200,7 @@ mod tests {
 
     #[tokio::test]
     async fn refused_connection_exits_2_with_the_url_once_and_the_os_chain() {
-        // The OS connect producer (reqwest → hyper-util → OS), not the reqwest timer.
-        // Released port: the OS refuses connects on it.
+        // OS connect producer, not the reqwest timer (the stalled test).
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/health", listener.local_addr().unwrap());
         drop(listener);
@@ -212,7 +210,7 @@ mod tests {
         let rendered = format!("{err}");
         assert_eq!(err.exit_code(), ExitCode::from(2));
         assert!(rendered.starts_with(&format!("{url}: ")), "{rendered}");
-        // `without_url()`: the URL appears only in the prefix, never again from the chain.
+        // `without_url()`: no second URL from the chain.
         assert_eq!(rendered.matches(url.as_str()).count(), 1, "{rendered}");
         assert!(rendered.contains("tcp connect error"), "{rendered}");
     }

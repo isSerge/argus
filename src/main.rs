@@ -28,10 +28,7 @@ enum Commands {
     /// Performs a dry run of a single monitor over a specified block range.
     DryRun(DryRunArgs),
     /// Probes a running instance and exits non-zero unless it answers 2xx.
-    Healthcheck {
-        #[arg(default_value_t = healthcheck::default_url())]
-        url: String,
-    },
+    Healthcheck { url: Option<String> },
 }
 
 /// Parses the start block argument, which can be either "latest", positive or

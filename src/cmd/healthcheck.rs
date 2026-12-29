@@ -1,8 +1,10 @@
 //! Container probe: one GET, verdict in the exit code — `1` for an HTTP
-//! non-2xx answer, `2` for no answer at all — so supervisors never parse stderr.
+//! non-2xx answer, `2` for no answer at all, `3` for a bad `ARGUS_HEALTHCHECK_PORT`
+//! (nothing was sent) — so supervisors never parse stderr.
 
 use std::{process::ExitCode, time::Duration};
 
+use reqwest::StatusCode;
 use thiserror::Error;
 
 /// Inside Docker's `HEALTHCHECK --timeout=5s`, above the server's 3 s DB probe.
@@ -13,17 +15,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// and on an idle chain — states a restart cannot heal. Readiness gates pass that URL.
 const DEFAULT_PATH: &str = "/health";
 
-/// Default target of the image probe. The exec-form `HEALTHCHECK` cannot expand
-/// env, but the container env reaches the process: `ARGUS_HEALTHCHECK_PORT` steers it.
-pub fn default_url() -> String {
-    probe_url(std::env::var("ARGUS_HEALTHCHECK_PORT").ok().as_deref())
-}
-
-fn probe_url(port: Option<&str>) -> String {
-    let port = port.filter(|port| !port.is_empty()).unwrap_or("8080");
-    format!("http://127.0.0.1:{port}{DEFAULT_PATH}")
-}
-
 /// A failed probe: the stderr line and the exit code a supervisor reads.
 #[derive(Debug, Error)]
 #[error("{message}")]
@@ -33,12 +24,16 @@ pub struct HealthcheckError {
 }
 
 impl HealthcheckError {
-    /// `1` for an HTTP answer, `2` for no answer.
+    /// `3` nothing sent, `1` answered, `2` no answer.
     pub fn exit_code(&self) -> ExitCode {
         self.exit_code
     }
 
-    fn http(url: &str, status: reqwest::StatusCode) -> Self {
+    fn config(message: String) -> Self {
+        Self { message, exit_code: ExitCode::from(3) }
+    }
+
+    fn http(url: &str, status: StatusCode) -> Self {
         Self { message: format!("{url}: {status}"), exit_code: ExitCode::from(1) }
     }
 
@@ -54,9 +49,36 @@ impl HealthcheckError {
     }
 }
 
+/// The argument as given, else the knob-driven default.
+fn target(url: Option<String>) -> Result<String, HealthcheckError> {
+    match url {
+        Some(url) => Ok(url),
+        None => probe_url(std::env::var("ARGUS_HEALTHCHECK_PORT").ok().as_deref()),
+    }
+}
+
+/// The exec-form `HEALTHCHECK` cannot expand env, but the container env reaches the
+/// process: `ARGUS_HEALTHCHECK_PORT` steers the default. Empty means 8080; anything
+/// else must be a port — a typo is loud, never a fallback.
+fn probe_url(port: Option<&str>) -> Result<String, HealthcheckError> {
+    let port = match port.filter(|port| !port.is_empty()) {
+        None => 8080,
+        Some(raw) => raw.parse::<std::num::NonZeroU16>().map(|port| port.get()).map_err(|_| {
+            HealthcheckError::config(format!(
+                "ARGUS_HEALTHCHECK_PORT={raw:?} is not a port (1-65535)"
+            ))
+        })?,
+    };
+    Ok(format!("http://127.0.0.1:{port}{DEFAULT_PATH}"))
+}
+
 /// CLI entry point; the only stderr write in this module.
-pub async fn run(url: String) -> ExitCode {
-    match execute(url).await {
+pub async fn run(url: Option<String>) -> ExitCode {
+    let verdict = match target(url) {
+        Ok(url) => execute(url).await,
+        Err(err) => Err(err),
+    };
+    match verdict {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{err}");
@@ -100,9 +122,21 @@ mod tests {
 
     #[test]
     fn default_url_targets_health_on_8080_or_the_configured_port() {
-        assert_eq!(probe_url(None), "http://127.0.0.1:8080/health");
-        assert_eq!(probe_url(Some("")), "http://127.0.0.1:8080/health");
-        assert_eq!(probe_url(Some("9090")), "http://127.0.0.1:9090/health");
+        assert_eq!(probe_url(None).unwrap(), "http://127.0.0.1:8080/health");
+        assert_eq!(probe_url(Some("")).unwrap(), "http://127.0.0.1:8080/health");
+        assert_eq!(probe_url(Some("9090")).unwrap(), "http://127.0.0.1:9090/health");
+    }
+
+    #[test]
+    fn a_knob_that_is_not_a_port_is_a_config_error() {
+        for raw in ["8080@some.host", "abc", "0", "65536"] {
+            let err = probe_url(Some(raw)).unwrap_err();
+            assert_eq!(
+                format!("{err}"),
+                format!("ARGUS_HEALTHCHECK_PORT={raw:?} is not a port (1-65535)")
+            );
+            assert_eq!(err.exit_code(), ExitCode::from(3));
+        }
     }
 
     #[tokio::test]
@@ -117,10 +151,9 @@ mod tests {
     async fn non_2xx_exits_1_with_status_only() {
         let mut server = Server::new_async().await;
         server.mock("GET", "/health").with_status(503).create_async().await;
+
         let url = format!("{}/health", server.url());
-
         let err = execute_with_timeout(url.clone(), DEADLINE).await.unwrap_err();
-
         assert_eq!(format!("{err}"), format!("{url}: 503 Service Unavailable"));
         assert_eq!(err.exit_code(), ExitCode::from(1));
     }
@@ -136,10 +169,9 @@ mod tests {
             .with_header("location", &format!("{}/elsewhere", server.url()))
             .create_async()
             .await;
+
         let url = format!("{}/health", server.url());
-
         let err = execute_with_timeout(url.clone(), DEADLINE).await.unwrap_err();
-
         assert_eq!(format!("{err}"), format!("{url}: 302 Found"));
         assert_eq!(err.exit_code(), ExitCode::from(1));
     }

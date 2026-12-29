@@ -84,17 +84,33 @@ async fn positional_url_wins_over_the_port_knob() {
     let mock = server.mock("GET", "/health").with_status(200).expect(1).create_async().await;
     let url = format!("{}/health", server.url());
 
-    // The knob points at a dead port: honoured, the probe would exit 2.
+    // Garbage knob: consulted, it would exit 3 (`a_knob_that_is_not_a_port_exits_3_without_sending`).
     let out = argus()
         .arg("healthcheck")
         .arg(&url)
-        .env("ARGUS_HEALTHCHECK_PORT", dead_port().await.to_string())
+        .env("ARGUS_HEALTHCHECK_PORT", "abc")
         .output()
         .await
         .unwrap();
 
     assert_eq!(out.status.code(), Some(0));
     mock.assert();
+}
+
+#[tokio::test]
+async fn a_knob_that_is_not_a_port_exits_3_without_sending() {
+    let out = argus()
+        .arg("healthcheck")
+        .env("ARGUS_HEALTHCHECK_PORT", "8080@some.host")
+        .output()
+        .await
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "ARGUS_HEALTHCHECK_PORT=\"8080@some.host\" is not a port (1-65535)\n"
+    );
 }
 
 /// Accepts and holds every connection: a misrouted probe stalls here instead of erroring.

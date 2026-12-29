@@ -1,11 +1,12 @@
 use argus::{
-    cmd::{DryRunArgs, dry_run},
+    cmd::{DryRunArgs, dry_run, healthcheck},
     context::{AppContextBuilder, AppMetrics},
     supervisor::Supervisor,
 };
 use argus_core::config::InitialStartBlock;
 use argus_store::SqliteStateRepository;
 use clap::{Parser, Subcommand};
+use std::process::ExitCode;
 use tracing_subscriber::{EnvFilter, FmtSubscriber, fmt::format::FmtSpan};
 
 #[derive(Parser)]
@@ -26,6 +27,11 @@ enum Commands {
     },
     /// Performs a dry run of a single monitor over a specified block range.
     DryRun(DryRunArgs),
+    /// Probes a running instance and exits non-zero unless it answers 2xx.
+    Healthcheck {
+        /// Target URL override (default: http://127.0.0.1:<ARGUS_HEALTHCHECK_PORT or 8080>/health, built by `healthcheck::probe_url`; must be absolute)
+        url: Option<String>,
+    },
 }
 
 /// Parses the start block argument, which can be either "latest", positive or
@@ -44,7 +50,7 @@ fn parse_start_block_arg(s: &str) -> Result<InitialStartBlock, String> {
 
 #[tokio::main]
 #[tracing::instrument(level = "info")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     // Initialize tracing subscriber.
     // Set ARGUS_LOG_SPANS=1 to emit span-close events (useful for profiling /
     // dry-run timing). Disabled by default to keep production log volume low.
@@ -63,9 +69,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Run { config_dir, from } => run_supervisor(config_dir, from).await?,
         Commands::DryRun(args) => dry_run::execute(args).await?,
+        Commands::Healthcheck { url } => return Ok(healthcheck::run(url).await),
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn run_supervisor(

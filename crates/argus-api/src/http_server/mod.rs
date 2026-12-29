@@ -22,6 +22,7 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 use error::ApiError;
+pub use health::DB_PROBE_TIMEOUT;
 use monitors::{
     create_monitor, delete_monitor, get_monitor_details, get_monitors, update_monitor,
     update_monitor_status,

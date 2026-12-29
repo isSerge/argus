@@ -1,5 +1,5 @@
 use argus::{
-    cmd::{DryRunArgs, dry_run},
+    cmd::{DryRunArgs, dry_run, healthcheck},
     context::{AppContextBuilder, AppMetrics},
     supervisor::Supervisor,
 };
@@ -26,6 +26,11 @@ enum Commands {
     },
     /// Performs a dry run of a single monitor over a specified block range.
     DryRun(DryRunArgs),
+    /// Probes a running instance and exits non-zero unless it answers 2xx.
+    Healthcheck {
+        #[arg(default_value_t = healthcheck::default_url())]
+        url: String,
+    },
 }
 
 /// Parses the start block argument, which can be either "latest", positive or
@@ -63,6 +68,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Run { config_dir, from } => run_supervisor(config_dir, from).await?,
         Commands::DryRun(args) => dry_run::execute(args).await?,
+        Commands::Healthcheck { url } => {
+            if let Err(err) = healthcheck::execute(url).await {
+                eprintln!("{err}");
+                std::process::exit(err.exit_code());
+            }
+        }
     }
 
     Ok(())

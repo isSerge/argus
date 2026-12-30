@@ -959,7 +959,7 @@ mod tests {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
-        // Must error, not silently evaluate to false (pre-0.1.10 behavior).
+        // Must error, not silently evaluate to false (pre-0.1.9 behavior).
         let monitor = MonitorBuilder::new()
             .id(1)
             .address(&CONTRACT_ADDRESS.to_checksum(None))

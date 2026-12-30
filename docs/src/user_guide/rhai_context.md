@@ -9,8 +9,8 @@ The `tx` object is available in **all** monitor scripts. It contains detailed in
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `hash` | String | The transaction hash. |
-| `from` | String | The sender's address. |
-| `to` | String | The recipient's address (can be `null` for contract creation). |
+| `from` | Address | The sender's address. |
+| `to` | Address | The recipient's address (can be `null` for contract creation). |
 | `value` | BigInt | The amount of native currency (e.g., ETH) transferred, in wei. |
 | `gas_limit` | Integer | The gas limit for the transaction. |
 | `nonce` | Integer | The transaction nonce. |
@@ -34,7 +34,7 @@ The `tx` object is available in **all** monitor scripts. It contains detailed in
 
 ```rhai
 // Check for a transaction from a specific address with a high value
-tx.from == "0x1234..." && tx.value > ether(50)
+tx.from == address("0xa11ce11111111111111111111111111111111111") && tx.value > ether(50)
 
 // Check for a failed transaction
 tx.status == 0
@@ -46,7 +46,7 @@ The `log` object is only available for monitors that have an `address` and an `a
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `address` | String | The address of the contract that emitted the log. |
+| `address` | Address | The address of the contract that emitted the log. |
 | `log_index` | Integer | The index of the log within the block. |
 | `name` | String | The name of the decoded event (e.g., "Transfer", "Approval"). |
 | `params` | Map | A map containing the event's parameters, accessed by name. |
@@ -57,8 +57,8 @@ The `params` field is the most important part of the `log` object. It allows you
 
 For an ERC20 `Transfer` event with the signature `Transfer(address indexed from, address indexed to, uint256 value)`, the `log.params` map would contain:
 
--   `log.params.from` (String)
--   `log.params.to` (String)
+-   `log.params.from` (Address)
+-   `log.params.to` (Address)
 -   `log.params.value` (BigInt)
 
 ### Example Usage
@@ -68,11 +68,16 @@ For an ERC20 `Transfer` event with the signature `Transfer(address indexed from,
 log.name == "Transfer"
 
 // Check for an event with specific parameter values
-log.name == "Transfer" && log.params.from == "0xabcd..."
+log.name == "Transfer" && log.params.from == address("0xa11ce11111111111111111111111111111111111")
 
 // Check for a large transfer value
 log.name == "Transfer" && log.params.value > usdc(1_000_000)
 ```
+
+Address fields are an `Address` type. Wrap address literals in `address("0x…")` — parsing is
+case-insensitive, and malformed input raises an error. Comparing an `Address` directly against a
+raw string (including through `in`/`contains` over string arrays) raises a mismatch error instead
+of returning `false`.
 
 For more practical examples of using `tx` and `log` data in Rhai scripts, refer to the [Example Gallery](../examples/gallery.md).
 
@@ -93,7 +98,7 @@ Similar to `log.params`, this field allows you to access the function's paramete
 
 For a `transfer` function with the signature `transfer(address to, uint256 amount)`, the `decoded_call.params` map would contain:
 
--   `decoded_call.params.to` (String)
+-   `decoded_call.params.to` (Address)
 -   `decoded_call.params.amount` (BigInt)
 
 ### Example Usage

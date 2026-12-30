@@ -18,8 +18,8 @@ argus-abi = { path = "crates/argus-abi" }
 argus-monitor = { path = "crates/argus-monitor" }
 omnihook = "0.1.3"
 rhai-analyzer = "0.1.1"
-rhai-bigint = "0.1.6"
-rhai-evm = "0.1.2"
+rhai-bigint = "0.1.10"
+rhai-evm = "0.1.3"
 arc-swap = "1.7.1"
 async-nats = "0.43.1"
 async-trait = "0.1.88"

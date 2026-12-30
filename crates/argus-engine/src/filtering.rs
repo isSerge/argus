@@ -920,6 +920,76 @@ mod tests {
     }
 
     #[test]
+    fn test_evaluate_item_address_fields_match_case_insensitively() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let sender = address!("a11ce11111111111111111111111111111111111");
+        let monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(
+                r#"tx.from == address("0xa11ce11111111111111111111111111111111111") && log.address == address("0x0000000000000000000000000000000000000001")"#,
+            )
+            .actions(vec!["action1".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+
+        let tx = TransactionBuilder::new().from(sender).build();
+        let amount_data = U256::from(1000).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert_eq!(
+            matches.len(),
+            1,
+            "lowercase constructor operands must match checksummed addresses"
+        );
+        assert_eq!(matches[0].monitor_id, 1);
+    }
+
+    #[test]
+    fn test_evaluate_item_bigint_int_comparison_fails_loudly() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        // Must error, not silently evaluate to false (pre-0.1.10 behavior).
+        let monitor = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer" && log.params.value > 1000"#)
+            .actions(vec!["action1".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (tx, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let err = engine.evaluate_item(&item).expect_err("BigInt/int comparison must error");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("Cannot compare BigInt with int"),
+            "full-chain error should name the BigInt/int comparison: {rendered}"
+        );
+        assert!(
+            rendered.contains("parse_bigint"),
+            "full-chain error should suggest parse_bigint: {rendered}"
+        );
+    }
+
+    #[test]
     fn test_evaluate_item_no_decoded_logs_still_triggers_tx_monitor() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         let monitor = MonitorBuilder::new().id(1).actions(vec!["action1".to_string()]).build();

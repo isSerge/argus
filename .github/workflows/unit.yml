@@ -49,6 +49,10 @@ jobs:
         with:
           key: ${{ matrix.name }}
 
+      - name: Supply-chain pin (Cargo.lock spans every feature and platform)
+        run: |
+          ! grep -n '^name = "openssl-sys"' Cargo.lock
+
       - name: Check code formatting
         run: cargo fmt --all -- --check
 

@@ -5,23 +5,27 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
 
-# Avoid stacking concurrent publishes for the same ref.
+# Main publishes are non-cancelable; superseded PR runs may be canceled.
 concurrency:
   group: docker-publish-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # Only gates branch pushes to main: skip when the image contents are
+  # Gates branch pushes to main and PRs: skip when the image contents are
   # unaffected. Tag pushes and manual dispatch always build (the build job
   # treats a skipped `changes` job as "build unconditionally").
   changes:
-    if: github.event_name == 'push' && github.ref_type == 'branch'
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       docker: ${{ steps.filter.outputs.docker }}
     steps:
@@ -37,11 +41,16 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'Dockerfile'
+              - 'docker-compose.yml'
               - '.dockerignore'
+              - '.env.example'
+              - 'configs/**'
+              - 'examples/**'
               - '.github/workflows/docker-publish.yml'
 
   # Build each arch natively: amd64 on x86, arm64 on a native ARM
-  # runner. Each leg pushes a single-arch image tagged with its suffix.
+  # runner. Each leg loads a single-arch image locally, smoke-tests it,
+  # and pushes the exact tested image only for non-PR events.
   build:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result == 'skipped' || needs.changes.outputs.docker == 'true') }}
@@ -74,28 +83,64 @@ jobs:
           REPO_LOWER=$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')
           echo "REPO_PATH=$OWNER_LOWER/$REPO_LOWER" >> "$GITHUB_ENV"
 
+      - name: Build and load (single arch)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          push: false
+          load: true
+          tags: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
+          cache-from: type=gha,scope=${{ matrix.suffix }}
+          cache-to: type=gha,scope=${{ matrix.suffix }},mode=max
+
+      - name: Smoke image
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}"
+          got=$(docker image inspect "$IMAGE" --format '{{.Config.User}}|{{json .Config.Healthcheck.Test}}|{{.Config.Healthcheck.Timeout}}')
+          echo "user|healthcheck.Test|healthcheck.Timeout = $got"
+          want='65532:65532|["CMD","/usr/local/bin/argus","healthcheck"]|5000000000'
+          [ "$got" = "$want" ] || { echo "want: $want"; exit 1; }
+          docker run --rm "$IMAGE" --version
+
+      - name: Smoke Compose named volume
+        if: matrix.suffix == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-amd64"
+          cp .env.example .env
+          cp examples/1_basic_eth_transfer/actions.yaml examples/1_basic_eth_transfer/monitors.yaml configs/
+          docker compose config -q
+          # Retag so Compose's `image:` tag resolves to the just-tested local image.
+          docker tag "$IMAGE" ghcr.io/isserge/argus-rs:latest
+          cleanup() { docker compose down -v; }
+          trap cleanup EXIT
+          docker compose up --wait --wait-timeout 180 || { docker compose logs --no-color; exit 1; }
+          mount=$(docker inspect argus_app --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Type}} {{.Name}}{{end}}{{end}}')
+          [ "$mount" = "volume argus_data" ] || { echo "/app/data mount: $mount, want volume argus_data"; exit 1; }
+          docker run --rm --network container:argus_app "$IMAGE" healthcheck
+
+      # Registry access only after every smoke step passed; PRs never push.
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push (single arch)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          provenance: false
-          push: true
-          tags: ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}
-          cache-from: type=gha,scope=${{ matrix.suffix }}
-          cache-to: type=gha,scope=${{ matrix.suffix }},mode=max
+      - name: Push tested image
+        if: github.event_name != 'pull_request'
+        run: docker push "ghcr.io/${{ env.REPO_PATH }}:sha-${{ github.sha }}-${{ matrix.suffix }}"
 
   # Combine the two single-arch images into one multi-arch manifest and tag it.
   merge:
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: ${{ github.event_name != 'pull_request' && !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

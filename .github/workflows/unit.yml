@@ -39,6 +39,8 @@ jobs:
           ver=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
           test -n "$ver"
           grep -q "FROM rust:${ver}-trixie" Dockerfile
+          # Runtime pin must stay on the same Debian release the builder targets.
+          grep -q 'FROM gcr.io/distroless/cc-debian13:nonroot@sha256:' Dockerfile
           ! grep -rnE '^[[:space:]]*uses: dtolnay/rust-toolchain@' .github/workflows | grep -v "@${ver}"
 
       - name: Set up Rust toolchain

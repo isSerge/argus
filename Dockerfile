@@ -33,9 +33,11 @@ RUN mkdir -p /app/data
 # Debian 13 matches the builder; nonroot runs as uid 65532.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 WORKDIR /app
-COPY --from=app_builder --chown=nonroot:nonroot /app/data /app/data
+# Copying the empty data dir seeds uid-65532 ownership into fresh named volumes.
+COPY --from=app_builder --chown=65532:65532 /app/data /app/data
 # Migrations are embedded at build time via sqlx::migrate!.
 COPY --from=app_builder /app/target/release/argus /usr/local/bin/argus
+USER 65532:65532
 # The binary reads ARGUS_HEALTHCHECK_PORT; exec form does no shell expansion.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD ["/usr/local/bin/argus", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/argus"]

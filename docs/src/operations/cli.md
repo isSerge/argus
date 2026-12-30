@@ -121,8 +121,8 @@ The HTTP client times out after 4 seconds and follows neither redirects nor prox
 
 *   `0`: healthy — endpoint answered 2xx.
 *   `1`: endpoint answered non-2xx (e.g. `503`).
-*   `2`: no answer / transport failure; also clap usage errors.
-*   `3`: invalid `ARGUS_HEALTHCHECK_PORT`, rejected before any request is sent.
+*   `2`: no answer / transport failure; also clap usage errors and invalid or relative URL arguments.
+*   `3`: non-empty invalid `ARGUS_HEALTHCHECK_PORT`, rejected before any request is sent; an empty value is treated as unset and defaults to 8080.
 
 ## Database Migrations
 

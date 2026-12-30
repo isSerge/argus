@@ -28,12 +28,6 @@ The quickest and most reliable way to get Argus running is with Docker and Docke
     ```
     Now, open the `.env` file and fill in the required tokens and webhook URLs for the actions you plan to use.
 
-3.  **Create Data Directory:**
-    The Docker Compose setup is configured to persist the application's database in a local `data` directory.
-    ```bash
-    mkdir -p data
-    ```
-
 With these steps complete, you are ready to run the application. See the [Quick Start](./quick_start.md) guide for instructions on how to run your first monitor.
 
 ---

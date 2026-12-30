@@ -28,13 +28,15 @@ The `docker-compose.yml` file is the easiest way to run the application.
     ```bash
     cp .env.example .env
     ```
-2.  **Data persistence**: Compose mounts the named volume `argus_data` at `/app/data` to persist the SQLite database; Docker creates it automatically. To use a host bind mount instead (see the commented alternative in `docker-compose.yml`), the directory must be writable by uid 65532:
-    ```bash
-    mkdir -p data && sudo chown 65532:65532 data
-    ```
-3.  **Configure `monitors.yaml`, `actions.yaml`, and `app.yaml`**: Edit the files in the `configs/` or other specified directory to define your monitors and actions.
+2.  **Configure `monitors.yaml`, `actions.yaml`, and `app.yaml`**: Edit the files in the `configs/` or other specified directory to define your monitors and actions.
 
-If upgrading from the previous `./data` bind mount, retain that bind-mount alternative or copy its contents into `argus_data`; the new named volume starts empty.
+#### Data persistence
+
+Compose stores the SQLite database (`database_url: "sqlite:data/monitor.db"` in `configs/app.yaml`) in the explicitly named `argus_data` volume mounted at `/app/data`. Docker creates the volume automatically — no host-side setup. The explicit `name: argus_data` in `docker-compose.yml` keeps storage stable across Compose project or checkout-directory renames.
+
+`docker compose down` preserves the volume; `docker compose down -v` deletes it, including the SQLite database with processed blocks, outbox, and API-managed state.
+
+Custom `database_url` values must resolve below `/app/data` (e.g. `sqlite:data/monitor.db`): `/app` itself is not writable by the container user.
 
 #### Commands
 
@@ -61,7 +63,7 @@ docker run --rm -d \
   --env-file .env \
   -v "$(pwd)/configs:/app/configs:ro" \
   -v "$(pwd)/abis:/app/abis:ro" \
-  -v "$(pwd)/data:/app/data" \
+  -v argus_data:/app/data \
   ghcr.io/isserge/argus-rs:latest run --config-dir /app/configs
 ```
 
@@ -70,7 +72,8 @@ docker run --rm -d \
 - `-d`: Run in detached mode (in the background).
 - `--name argus_app`: Assign a name to the container.
 - `--env-file .env`: Load environment variables from the `.env` file.
-- `-v "$(pwd)/...:/app/..."`: Mount local directories for configuration and data persistence. The `:ro` flag makes the `configs` and `abis` directories read-only inside the container. The `data` bind mount must be writable by the container's uid 65532 (distroless `nonroot`): `sudo chown 65532:65532 data`.
+- `-v "$(pwd)/...:/app/..."`: Mount local directories for configuration. The `:ro` flag makes the `configs` and `abis` directories read-only inside the container.
+- `-v argus_data:/app/data`: Persist the SQLite database in the named `argus_data` volume; Docker creates it automatically (see [Data persistence](#data-persistence)).
 - `ghcr.io/isserge/argus-rs:latest`: The Docker image to use.
 - `run --config-dir /app/configs`: The command to execute inside the container.
 

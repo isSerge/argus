@@ -112,7 +112,7 @@ jobs:
             IMAGE="ghcr.io/${{ env.REPO_PATH }}@${{ steps.build.outputs.digest }}"
             docker pull "$IMAGE"
           fi
-          got=$(docker image inspect "$IMAGE" --format '{{.Config.User}}|{{json .Config.Healthcheck.Test}}|{{.Config.Healthcheck.Timeout}}')
+          got=$(docker image inspect "$IMAGE" --format '{{.Config.User}}|{{json .Config.Healthcheck.Test}}|{{json .Config.Healthcheck.Timeout}}')
           echo "user|healthcheck.Test|healthcheck.Timeout = $got"
           want='65532:65532|["CMD","/usr/local/bin/argus","healthcheck"]|5000000000'
           [ "$got" = "$want" ] || { echo "want: $want"; exit 1; }

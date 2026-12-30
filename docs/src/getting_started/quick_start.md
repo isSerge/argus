@@ -4,7 +4,7 @@ This guide will walk you through the essential steps to configure and run your f
 
 ## Prerequisites
 
-Ensure you have completed the [Docker installation steps](./installation.md), including cloning the repository, creating your `.env` file, and creating the `data` directory.
+Ensure you have completed the [Docker installation steps](./installation.md).
 
 ## 1. Review Application Configuration (`app.yaml`)
 
@@ -14,7 +14,7 @@ We set `initial_start_block` to a negative offset. This tells Argus to start pro
 
 ```yaml
 # configs/app.yaml
-database_url: "sqlite:argus.db"
+database_url: "sqlite:data/monitor.db"
 rpc_urls:
   - "https://eth.llamarpc.com"
   - "https://1rpc.io/eth"
@@ -23,7 +23,7 @@ network_id: "ethereum"
 initial_start_block: -1000 
 # ... other settings
 ```
-**Note**: The `database_url` is relative to the container's working directory. The `docker compose.yml` file mounts the local `./data` directory to `/app`, so the database file will be created at `./data/argus.db` on your host machine.
+**Note**: The `database_url` is relative to the container's working directory. The database file is created at `/app/data/monitor.db` inside the container, stored in the `argus_data` named volume. See [Data persistence](../operations/deployment.md#data-persistence).
 
 ## 2. Define a Monitor (`monitors.yaml`)
 

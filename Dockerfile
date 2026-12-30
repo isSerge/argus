@@ -1,12 +1,7 @@
 # ---- Chef ----
-# Toolchain pinned to 1.99.0, exact match to rust-toolchain.toml
-FROM rust:1.99.0-bookworm AS chef
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    pkg-config \
-    libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+# Match rust-toolchain.toml and the Debian 13 runtime's glibc.
+FROM rust:1.99.0-trixie AS chef
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # Install cargo-chef
 RUN cargo install cargo-chef
@@ -32,26 +27,17 @@ COPY . .
 # Build the application binary.
 ENV SQLX_OFFLINE=true
 RUN cargo build --release --bin argus
+RUN mkdir -p /app/data
 
 # ---- Final Image ----
-FROM debian:bookworm-slim
-RUN groupadd --system --gid 1001 appuser && \
-    useradd --system --uid 1001 --gid 1001 appuser
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libssl3 \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+# Debian 13 matches the builder; nonroot runs as uid 65532.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 WORKDIR /app
-# Copy the application binary
-COPY --from=app_builder /app/target/release/argus /usr/local/bin/
-# Copy the migrations directory needed by sqlx at runtime.
-COPY migrations /app/migrations
-# Use a non-root user to run the application
-RUN chown -R appuser:appuser /app
-USER appuser
-# Liveness probe: reports unhealthy if the HTTP API server fails to answer /health or returns 503
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD curl -sf http://127.0.0.1:${ARGUS_HEALTHCHECK_PORT:-8080}/health || exit 1
-
-# Set the entrypoint
+# Copying the empty data dir seeds uid-65532 ownership into fresh named volumes.
+COPY --from=app_builder --chown=65532:65532 /app/data /app/data
+# Migrations are embedded at build time via sqlx::migrate!.
+COPY --from=app_builder /app/target/release/argus /usr/local/bin/argus
+USER 65532:65532
+# The binary reads ARGUS_HEALTHCHECK_PORT; exec form does no shell expansion.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 CMD ["/usr/local/bin/argus", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/argus"]

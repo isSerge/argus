@@ -10,14 +10,6 @@ services:
     # It points to the config directory mounted via the volumes section.
     command: run --config-dir /app/configs
 
-    # Liveness probe: reports unhealthy if the HTTP API server fails to answer /health or returns 503
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:$${ARGUS_HEALTHCHECK_PORT:-8080}/health || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 5m
-
     # Loads environment variables from a .env file in the same directory
     env_file:
       - .env
@@ -26,8 +18,12 @@ services:
       # Mount local configs and ABIs as read-only
       - ./configs:/app/configs:ro
       - ./abis:/app/abis:ro
-      # Mount a local data directory to persist the SQLite database
-      - ./data:/app/data
+      - argus_data:/app/data
+
+volumes:
+  # Pinned name: Compose project/checkout renames must not select another database.
+  argus_data:
+    name: argus_data
 
 networks:
   default:

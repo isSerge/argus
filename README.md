@@ -247,13 +247,7 @@ The easiest way to run Argus is with Docker Compose. This method handles the dat
     # Now, edit .env with your secrets
     ```
 
-3.  **Create Data Directory:**
-    Create a local directory to persist the database.
-    ```bash
-    mkdir -p data
-    ```
-
-4.  **Run the Application:**
+3.  **Run the Application:**
     Start the application in detached mode.
     ```bash
     docker compose up -d

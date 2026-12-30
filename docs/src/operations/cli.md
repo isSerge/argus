@@ -10,9 +10,10 @@ You can see the available commands by running `cargo run -- --help`.
 Usage: argus <COMMAND>
 
 Commands:
-  run      Starts the main monitoring service
-  dry-run  Runs a dry run of the monitors against a range of historical blocks
-  help     Print this message or the help of the given subcommand(s)
+  run          Runs the main monitoring supervisor
+  dry-run      Performs a dry run of a single monitor over a specified block range
+  healthcheck  Probes a running instance and exits non-zero unless it answers 2xx
+  help         Print this message or the help of the given subcommand(s)
 ```
 
 ### `run`
@@ -95,6 +96,33 @@ Notifications Dispatched
 ```
 
 For a practical example of using `dry-run` to test a monitor, refer to the [Basic ETH Transfer Monitor example](https://github.com/isSerge/argus-rs/tree/main/examples/1_basic_eth_transfer#how-to-run-dry-run-mode).
+
+### `healthcheck`
+
+The liveness probe used by the image's Docker `HEALTHCHECK`: it issues a single `GET` request and reports the verdict in its exit code.
+
+```bash
+cargo run --release -- healthcheck
+```
+
+By default it probes `http://127.0.0.1:8080/health`. Set `ARGUS_HEALTHCHECK_PORT` to target a server on a different port:
+
+```bash
+ARGUS_HEALTHCHECK_PORT=9090 cargo run --release -- healthcheck
+```
+
+A URL argument overrides the target entirely (must be absolute):
+
+```bash
+cargo run --release -- healthcheck http://127.0.0.1:9090/health
+```
+
+The HTTP client times out after 4 seconds and follows neither redirects nor proxies. Exit codes:
+
+*   `0`: healthy — endpoint answered 2xx.
+*   `1`: endpoint answered non-2xx (e.g. `503`).
+*   `2`: no answer / transport failure; also clap usage errors.
+*   `3`: invalid `ARGUS_HEALTHCHECK_PORT`, rejected before any request is sent.
 
 ## Database Migrations
 

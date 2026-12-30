@@ -9,3 +9,7 @@ Dockerfile
 # Cargo
 /target
 **/.DS_Store
+
+# Local state and secrets
+/data
+.env

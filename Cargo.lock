@@ -4632,9 +4632,9 @@ dependencies = [
 
 [[package]]
 name = "rhai-analyzer"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0afef4f023388874fd9a203813421118811c1e1d5b7c53e57a7672a673918be1"
+checksum = "baf9112440000821990d91fc222d10ee112178875f8307848b55048373ed2655"
 dependencies = [
  "rhai",
 ]

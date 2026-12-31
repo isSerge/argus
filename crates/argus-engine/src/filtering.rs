@@ -759,11 +759,22 @@ mod tests {
         monitors: Vec<Monitor>,
         abi_service: Arc<AbiService>,
     ) -> RhaiFilteringEngine {
+        setup_engine_and_manager_with_monitors(monitors, abi_service).0
+    }
+
+    /// Same as [`setup_engine_with_monitors`] but also returns the
+    /// [`MonitorManager`], for tests that assert on admission-level state
+    /// (e.g. `load().skipped`) before evaluating.
+    fn setup_engine_and_manager_with_monitors(
+        monitors: Vec<Monitor>,
+        abi_service: Arc<AbiService>,
+    ) -> (RhaiFilteringEngine, Arc<MonitorManager>) {
         let config = RhaiConfig::default();
         let compiler = Arc::new(RhaiCompiler::new(config.clone()));
         let monitor_manager =
             Arc::new(MonitorManager::new(monitors, Arc::clone(&compiler), abi_service.clone()));
-        RhaiFilteringEngine::new(abi_service, config, monitor_manager)
+        let engine = RhaiFilteringEngine::new(abi_service, config, Arc::clone(&monitor_manager));
+        (engine, monitor_manager)
     }
 
     #[test]
@@ -949,21 +960,54 @@ mod tests {
     }
 
     #[test]
-    fn test_evaluate_item_address_fields_match_case_insensitively() {
+    fn test_evaluate_item_address_fields_match_checksummed_literals() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
-        let sender = address!("a11ce11111111111111111111111111111111111");
-        let monitor = MonitorBuilder::new()
+        let from_param = Address::from_word(FROM_TOPIC);
+        let sender = from_param;
+        let from_param_lookalike = address!("a0b86a33e6ba3e10e4b86c8c5a3c6b2e6a2e8f1f");
+        let sender_lookalike = from_param_lookalike;
+
+        let healthy = MonitorBuilder::new()
             .id(1)
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
-            .filter_script(
-                r#"tx.from == address("0xa11ce11111111111111111111111111111111111") && log.address == address("0x0000000000000000000000000000000000000001")"#,
-            )
+            .filter_script(&format!(
+                r#"tx.from == address("{}") && log.address == address("{}") && log.params.from == address("{}")"#,
+                sender.to_checksum(None),
+                CONTRACT_ADDRESS.to_checksum(None),
+                from_param.to_checksum(None),
+            ))
             .actions(vec!["action1".to_string()])
             .build();
-        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+        let wrong_tx_from = MonitorBuilder::new()
+            .id(2)
+            .filter_script(&format!(
+                r#"tx.from == address("{}")"#,
+                sender_lookalike.to_checksum(None)
+            ))
+            .actions(vec!["action2".to_string()])
+            .build();
+        let wrong_log_from = MonitorBuilder::new()
+            .id(3)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(&format!(
+                r#"log.name == "Transfer" && log.params.from == address("{}")"#,
+                from_param_lookalike.to_checksum(None)
+            ))
+            .actions(vec!["action3".to_string()])
+            .build();
+
+        let (engine, monitor_manager) = setup_engine_and_manager_with_monitors(
+            vec![healthy, wrong_tx_from, wrong_log_from],
+            abi_service,
+        );
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "all monitors must pass admission; a skipped monitor would fake a negative arm"
+        );
 
         let tx = TransactionBuilder::new().from(sender).build();
         let amount_data = U256::from(1000).abi_encode().into();
@@ -975,11 +1019,7 @@ mod tests {
         let item = CorrelatedBlockItem::new(tx, vec![log], None);
 
         let matches = engine.evaluate_item(&item).unwrap();
-        assert_eq!(
-            matches.len(),
-            1,
-            "lowercase constructor operands must match checksummed addresses"
-        );
+        assert_eq!(matches.len(), 1, "only the healthy monitor matches");
         assert_eq!(matches[0].monitor_id, 1);
     }
 
@@ -1047,14 +1087,24 @@ mod tests {
             .filter_script(r#"let raw = "0x456"; tx.from == raw"#)
             .actions(vec!["bad_action".to_string()])
             .build();
-        let healthy_after = MonitorBuilder::new()
+        let bad_membership = MonitorBuilder::new()
             .id(3)
+            .filter_script(r#"let watched = ["0x456"]; tx.from in watched"#)
+            .actions(vec!["bad_membership_action".to_string()])
+            .build();
+        let healthy_after = MonitorBuilder::new()
+            .id(4)
             .filter_script(r#"tx.value > parse_bigint("50")"#)
             .actions(vec!["action3".to_string()])
             .build();
-        let engine = setup_engine_with_monitors(
-            vec![healthy_before, bad_monitor, healthy_after],
+
+        let (engine, monitor_manager) = setup_engine_and_manager_with_monitors(
+            vec![healthy_before, bad_monitor, bad_membership, healthy_after],
             abi_service,
+        );
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "aliased raw strings must pass admission and fail at runtime instead"
         );
 
         let tx = TransactionBuilder::new().value(U256::from(150)).build();
@@ -1064,7 +1114,7 @@ mod tests {
             engine.evaluate_item(&item).expect("script runtime errors are isolated per monitor");
         let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec![1, 3]);
+        assert_eq!(ids, vec![1, 4]);
     }
 
     #[test]

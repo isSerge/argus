@@ -9,6 +9,7 @@ use super::{
     get_valid_receipt_rhai_paths, get_valid_tx_rhai_paths,
 };
 use crate::conversions::get_valid_decoded_call_rhai_paths;
+use crate::proxies::{CallProxy, LogProxy};
 
 #[derive(Clone)]
 /// Validates Rhai scripts against allowed fields and ABI.
@@ -135,6 +136,11 @@ impl RhaiScriptValidator {
                 continue;
             }
 
+            // Bare `log` supports `log == ()` null checks (operators registered in proxies.rs).
+            if field == "log" || field == "decoded_call" {
+                continue;
+            }
+
             let is_static = valid_static_fields.contains(field);
             let is_dynamic_log = field.starts_with("log.params.");
             let is_dynamic_call = field.starts_with("decoded_call.params.");
@@ -189,28 +195,12 @@ impl RhaiScriptValidator {
         if ast_analysis.accessed_variables.iter().any(|v| v.starts_with("tx.")) {
             scope.push("tx", rhai::Map::new());
         }
-        // Check if 'log' object is needed
-        if ast_analysis.accessed_variables.iter().any(|v| v.starts_with("log.")) {
-            let mut log_map = rhai::Map::new();
-
-            // If any 'log.params.*' variable is used, we must create the nested 'params'
-            // map.
-            if ast_analysis.accessed_variables.iter().any(|v| v.starts_with("log.params.")) {
-                // An empty map is sufficient for 'params' because the fields inside it
-                // (e.g. 'amount') will resolve to '()' when not found, which is fine
-                // for the type checker in most cases
-                log_map.insert("params".into(), rhai::Map::new().into());
-            }
-            scope.push("log", log_map);
+        // Validation mirrors production's proxy-bound roots (argus-engine/src/filtering.rs).
+        if ast_analysis.accesses_log_variable {
+            scope.push("log", LogProxy(None));
         }
-        // Check if 'decoded_call' object is needed
-        if ast_analysis.accessed_variables.iter().any(|v| v.starts_with("decoded_call.")) {
-            let mut call_map = rhai::Map::new();
-            if ast_analysis.accessed_variables.iter().any(|v| v.starts_with("decoded_call.params."))
-            {
-                call_map.insert("params".into(), rhai::Map::new().into());
-            }
-            scope.push("decoded_call", call_map);
+        if ast_analysis.accesses_call_variable {
+            scope.push("decoded_call", CallProxy(None));
         }
 
         let value = self
@@ -294,6 +284,29 @@ mod tests {
         let result = validator.validate_return_type(&analysis);
         assert!(result.is_err());
         assert!(matches!(result.err().unwrap(), RhaiScriptValidationError::InvalidReturnType(_)));
+    }
+
+    #[test]
+    fn test_validate_bare_log_null_check() {
+        let validator = create_validator();
+        let result = validator.validate_script("log == ()", None);
+        assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
+    }
+
+    #[test]
+    fn test_validate_bare_log_non_bool_return_rejected() {
+        let validator = create_validator();
+        let result = validator.validate_script("log", None);
+        assert!(matches!(result.err().unwrap(), RhaiScriptValidationError::InvalidReturnType(_)));
+    }
+
+    #[test]
+    fn test_validate_bare_call_null_checks() {
+        let validator = create_validator();
+        for script in ["decoded_call == ()", "decoded_call != ()"] {
+            let result = validator.validate_script(script, None);
+            assert!(result.is_ok(), "Expected Ok for '{script}', got {:?}", result.err());
+        }
     }
 
     #[test]

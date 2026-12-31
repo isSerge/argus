@@ -717,6 +717,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_monitor_validation_success_bare_log_null_check() {
+        let contract_address = "0x0000000000000000000000000000000000000123".parse().unwrap();
+        let validator =
+            create_monitor_validator(&[], Some((contract_address, "erc20", erc20_abi_json())))
+                .await;
+
+        let monitor = create_test_monitor(
+            1,
+            Some("0x0000000000000000000000000000000000000123"),
+            Some("erc20"),
+            "log != () && log.name == \"Transfer\"",
+            vec![],
+        );
+        let result = validator.validate(&monitor);
+        assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
+    }
+
+    #[tokio::test]
+    async fn test_monitor_validation_success_bare_call_null_check() {
+        let contract_address = "0x0000000000000000000000000000000000000123".parse().unwrap();
+        let validator =
+            create_monitor_validator(&[], Some((contract_address, "erc20", erc20_abi_json())))
+                .await;
+
+        let monitor = create_test_monitor(
+            2,
+            Some("0x0000000000000000000000000000000000000123"),
+            Some("erc20"),
+            "decoded_call == ()",
+            vec![],
+        );
+        let result = validator.validate(&monitor);
+        assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
+    }
+
+    #[tokio::test]
     async fn test_monitor_validation_success_tx_monitor() {
         let validator = create_monitor_validator(&[], None).await;
         // Valid: tx monitor accesses tx, no address/ABI required

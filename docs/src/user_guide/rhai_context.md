@@ -51,6 +51,8 @@ The `log` object is only available for monitors that have an `address` and an `a
 | `name` | String | The name of the decoded event (e.g., "Transfer", "Approval"). |
 | `params` | Map | A map containing the event's parameters, accessed by name. |
 
+> **Note:** Hybrid scripts (tx-aware monitors) that have no decoded log receive an empty `LogProxy`, for which `log == ()` and `log != ()` work as the null checks.
+
 ### The `log.params` Map
 
 The `params` field is the most important part of the `log` object. It allows you to access the event's parameters by their names as defined in the ABI.
@@ -85,7 +87,7 @@ For more practical examples of using `tx` and `log` data in Rhai scripts, refer 
 
 The `decoded_call` object is available for monitors that have an `address`, an `abi`, and access `decoded_call` field, which contains the decoded data from the transaction's input data (calldata).
 
-If calldata cannot be decoded (e.g., the function selector is unknown), `decoded_call` will be `()`, which is Rhai's `null` equivalent.
+If calldata cannot be decoded (e.g., the function selector is unknown), `decoded_call` is an empty `CallProxy` that compares equal to `()` — `decoded_call == ()` and `decoded_call != ()` are the null checks.
 
 | Field | Type | Description |
 | :--- | :--- | :--- |

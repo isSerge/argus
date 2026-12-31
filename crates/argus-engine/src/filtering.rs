@@ -391,6 +391,7 @@ impl RhaiFilteringEngine {
     ///    [`AST`] is evaluated. A match creates action entries via
     ///    [`create_log_matches`](Self::create_log_matches) and marks the
     ///    monitor to prevent re-evaluation in the tx-only pass.
+    /// 4. Script `RuntimeError`s are isolated per [`Self::log_runtime_error`].
     ///
     /// A monitor can match **multiple logs** in one transaction (e.g. a global
     /// ERC20 monitor matching all Transfer events). Each matching log produces
@@ -443,10 +444,19 @@ impl RhaiFilteringEngine {
                 // 4. Push and Rewind
                 scope.push("log", LogProxy(Some(decoded_log.clone())));
 
-                let is_match = self.eval_ast_bool_secure(ast, &mut scope)?;
+                let eval_result = self.eval_ast_bool_secure(ast, &mut scope);
 
                 // Rewind instantly removes `log` from the scope without dropping the `tx` map
                 scope.rewind(base_len);
+
+                let is_match = match eval_result {
+                    Ok(is_match) => is_match,
+                    Err(RhaiError::RuntimeError(e)) => {
+                        Self::log_runtime_error(&cm.monitor, &e);
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
 
                 if is_match {
                     self.create_log_matches(context, &cm.monitor, &decoded_log);
@@ -498,8 +508,17 @@ impl RhaiFilteringEngine {
             scope.push("log", LogProxy(None));
             scope.push("decoded_call", CallProxy(decoded_call));
 
-            let is_match = self.eval_ast_bool_secure(ast, &mut scope)?;
+            let eval_result = self.eval_ast_bool_secure(ast, &mut scope);
             scope.rewind(base_len);
+
+            let is_match = match eval_result {
+                Ok(is_match) => is_match,
+                Err(RhaiError::RuntimeError(e)) => {
+                    Self::log_runtime_error(&cm.monitor, &e);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
 
             if is_match {
                 self.create_tx_matches(context, &cm.monitor);
@@ -558,6 +577,16 @@ impl RhaiFilteringEngine {
                 .build(),
             );
         }
+    }
+
+    // TODO: quarantine deterministic failures and expose per-monitor error counts.
+    fn log_runtime_error(monitor: &Monitor, error: &EvalAltResult) {
+        tracing::error!(
+            monitor_id = monitor.id,
+            monitor_name = %monitor.name,
+            error = %format!("{error:#}"),
+            "Monitor script runtime error; monitor skipped for this item"
+        );
     }
 
     /// Evaluates a pre-compiled [`AST`] and expects a boolean result.
@@ -955,38 +984,86 @@ mod tests {
     }
 
     #[test]
-    fn test_evaluate_item_bigint_int_comparison_fails_loudly() {
+    fn test_evaluate_item_log_runtime_error_isolated() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
-        // Must error, not silently evaluate to false (pre-0.1.9 behavior).
-        let monitor = MonitorBuilder::new()
+        // BigInt/int comparison must error at runtime, not silently evaluate to
+        // false (pre-0.1.9 behavior); the error aborts only this monitor.
+        let bad_monitor = MonitorBuilder::new()
             .id(1)
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
             .filter_script(r#"log.name == "Transfer" && log.params.value > 1000"#)
-            .actions(vec!["action1".to_string()])
+            .actions(vec!["bad_action".to_string()])
             .build();
-        let engine = setup_engine_with_monitors(vec![monitor], abi_service);
+        let healthy_log_monitor = MonitorBuilder::new()
+            .id(2)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer""#)
+            .actions(vec!["log_action".to_string()])
+            .build();
+        let healthy_tx_monitor = MonitorBuilder::new()
+            .id(3)
+            .filter_script(r#"tx.value > parse_bigint("100")"#)
+            .actions(vec!["tx_action".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(
+            vec![bad_monitor, healthy_log_monitor, healthy_tx_monitor],
+            abi_service,
+        );
 
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
         let amount_data = U256::from(1500).abi_encode().into();
-        let (tx, log) = create_test_log_and_tx_with_topics(
+        let (_, log) = create_test_log_and_tx_with_topics(
             CONTRACT_ADDRESS,
             vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
             amount_data,
         );
         let item = CorrelatedBlockItem::new(tx, vec![log], None);
 
-        let err = engine.evaluate_item(&item).expect_err("BigInt/int comparison must error");
-        let rendered = format!("{err:#}");
-        assert!(
-            rendered.contains("Cannot compare BigInt with int"),
-            "full-chain error should name the BigInt/int comparison: {rendered}"
+        // Pass 2 must still run after the isolated pass-1 runtime error.
+        let matches =
+            engine.evaluate_item(&item).expect("script runtime errors are isolated per monitor");
+        let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![2, 3]);
+    }
+
+    #[test]
+    fn test_evaluate_item_tx_runtime_error_isolated() {
+        let abi_service = create_test_abi_service(&[]);
+
+        let healthy_before = MonitorBuilder::new()
+            .id(1)
+            .filter_script(r#"tx.value > parse_bigint("100")"#)
+            .actions(vec!["action1".to_string()])
+            .build();
+        // Address == string is a runtime error; construct via address(...) instead.
+        let bad_monitor = MonitorBuilder::new()
+            .id(2)
+            .filter_script(r#"tx.from == "0x456""#)
+            .actions(vec!["bad_action".to_string()])
+            .build();
+        let healthy_after = MonitorBuilder::new()
+            .id(3)
+            .filter_script(r#"tx.value > parse_bigint("50")"#)
+            .actions(vec!["action3".to_string()])
+            .build();
+        let engine = setup_engine_with_monitors(
+            vec![healthy_before, bad_monitor, healthy_after],
+            abi_service,
         );
-        assert!(
-            rendered.contains("parse_bigint"),
-            "full-chain error should suggest parse_bigint: {rendered}"
-        );
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let item = CorrelatedBlockItem::new(tx, vec![], None);
+
+        let matches =
+            engine.evaluate_item(&item).expect("script runtime errors are isolated per monitor");
+        let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 3]);
     }
 
     #[test]

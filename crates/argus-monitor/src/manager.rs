@@ -1,12 +1,13 @@
 use std::{collections::HashMap, sync::Arc};
 
+use alloy::{json_abi::JsonAbi, primitives::Address};
 use arc_swap::{ArcSwap, Guard};
 use argus_abi::AbiService;
 use argus_core::{
-    models::monitor::{Monitor, MonitorStatus},
+    models::monitor::{Monitor, MonitorStatus, is_global_address},
     monitor::{InterestRegistry, RegistryProvider},
 };
-use argus_rhai::{RhaiCompiler, ScriptAnalysis, get_valid_receipt_rhai_paths};
+use argus_rhai::{RhaiCompiler, RhaiScriptValidator, ScriptAnalysis, get_valid_receipt_rhai_paths};
 use bitflags::bitflags;
 
 use super::InterestRegistryBuilder;
@@ -156,10 +157,26 @@ impl MonitorManager {
         tracing::debug!("Found {} active monitors", active_monitors.len());
 
         let mut skipped = Vec::new();
+        let validator = RhaiScriptValidator::new(Arc::clone(compiler));
         let classified_monitors: Vec<ClassifiedMonitor> = active_monitors
             .into_iter()
             .filter_map(|monitor| match compiler.analyze_script(&monitor.filter_script) {
-                Ok(analysis) => Some(ClassifiedMonitor::new(monitor, analysis)),
+                Ok(analysis) => {
+                    let abi = Self::resolve_monitor_abi(&monitor, abi_service);
+                    match validator.validate_operand_types(&analysis, abi.as_deref()) {
+                        Ok(()) => Some(ClassifiedMonitor::new(monitor, analysis)),
+                        Err(error) => {
+                            skipped.push(monitor.id);
+                            tracing::error!(
+                                monitor_id = monitor.id,
+                                monitor_name = %monitor.name,
+                                %error,
+                                "Monitor skipped: script validation failed"
+                            );
+                            None
+                        }
+                    }
+                }
                 Err(error) => {
                     skipped.push(monitor.id);
                     tracing::error!(
@@ -225,6 +242,20 @@ impl MonitorManager {
         }
     }
 
+    /// Resolves the monitor ABI for operand validation.
+    fn resolve_monitor_abi(monitor: &Monitor, abi_service: &AbiService) -> Option<Arc<JsonAbi>> {
+        if let Some(name) = monitor.abi_name.as_deref() {
+            return abi_service.get_abi_by_name(name);
+        }
+        monitor
+            .address
+            .as_deref()
+            .filter(|a| !is_global_address(a))
+            .and_then(|a| a.parse::<Address>().ok())
+            .and_then(|a| abi_service.get_abi(a))
+            .map(|cached| Arc::clone(&cached.abi))
+    }
+
     fn build_interest_registry(
         classified_monitors: &[ClassifiedMonitor],
         abi_service: &Arc<AbiService>,
@@ -274,7 +305,7 @@ mod tests {
 
         let monitors = vec![
             // TX only
-            MonitorBuilder::new().id(1).filter_script("tx.value > 100").build(),
+            MonitorBuilder::new().id(1).filter_script("tx.value > parse_bigint(100)").build(),
             // LOG only
             MonitorBuilder::new()
                 .id(2)
@@ -287,14 +318,14 @@ mod tests {
             // TX and LOG
             MonitorBuilder::new()
                 .id(4)
-                .filter_script("tx.value > 100 && log.name == \"Transfer\"")
+                .filter_script("tx.value > parse_bigint(100) && log.name == \"Transfer\"")
                 .abi_name("erc20")
                 .address(address.to_string().as_str())
                 .build(),
             // TX and CALL
             MonitorBuilder::new()
                 .id(5)
-                .filter_script("tx.value > 100 && decoded_call.name == \"approve\"")
+                .filter_script("tx.value > parse_bigint(100) && decoded_call.name == \"approve\"")
                 .build(),
             // LOG and CALL
             MonitorBuilder::new()
@@ -307,7 +338,7 @@ mod tests {
             MonitorBuilder::new()
                 .id(7)
                 .filter_script(
-                    "tx.value > 100 && log.name == \"Transfer\" && decoded_call.name == \
+                    "tx.value > parse_bigint(100) && log.name == \"Transfer\" && decoded_call.name == \
                      \"Transfer\"",
                 )
                 .abi_name("erc20")
@@ -345,9 +376,11 @@ mod tests {
         for path in get_valid_receipt_rhai_paths() {
             let (compiler, abi_service) = setup();
 
+            // effective_gas_price is BigInt; other receipt paths accept INT.
+            let literal = if path == "tx.effective_gas_price" { "parse_bigint(0)" } else { "0" };
             let monitors = vec![
-                MonitorBuilder::new().id(1).filter_script(&format!("{path} > 0")).build(),
-                MonitorBuilder::new().id(2).filter_script("tx.value > 100").build(),
+                MonitorBuilder::new().id(1).filter_script(&format!("{path} > {literal}")).build(),
+                MonitorBuilder::new().id(2).filter_script("tx.value > parse_bigint(100)").build(),
             ];
 
             let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
@@ -362,7 +395,7 @@ mod tests {
 
         let monitors = vec![
             MonitorBuilder::new().id(1).filter_script("tx.value >").build(),
-            MonitorBuilder::new().id(2).filter_script("tx.value > 100").build(),
+            MonitorBuilder::new().id(2).filter_script("tx.value > parse_bigint(100)").build(),
         ];
 
         let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
@@ -371,6 +404,50 @@ mod tests {
         assert_eq!(snapshot.tx_aware_monitors, vec![2]);
         assert_eq!(snapshot.skipped, vec![1]);
         assert!(snapshot.log_aware_monitors.is_empty());
+    }
+
+    #[test]
+    fn test_organize_assets_skips_invalid_operand_literals() {
+        let (compiler, abi_service) = setup();
+
+        let monitors = vec![
+            MonitorBuilder::new().id(1).filter_script(r#"tx.from == "0x456""#).build(),
+            MonitorBuilder::new()
+                .id(2)
+                .filter_script(
+                    r#"tx.from == address("0x0000000000000000000000000000000000000456")"#,
+                )
+                .build(),
+        ];
+
+        let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
+
+        assert_eq!(snapshot.skipped, vec![1]);
+        assert_eq!(snapshot.tx_aware_monitors, vec![2]);
+        assert!(snapshot.monitors_by_id.contains_key(&2));
+    }
+
+    #[test]
+    fn test_organize_assets_skips_legacy_abi_bigint_literal() {
+        let (compiler, abi_service) = setup();
+
+        let monitors = vec![
+            MonitorBuilder::new()
+                .id(1)
+                .abi_name("erc20")
+                .filter_script(r#"log.name == "Transfer" && log.params.value > 1000"#)
+                .build(),
+            MonitorBuilder::new()
+                .id(2)
+                .abi_name("erc20")
+                .filter_script(r#"log.name == "Transfer" && log.params.value > parse_bigint(1000)"#)
+                .build(),
+        ];
+
+        let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
+
+        assert_eq!(snapshot.skipped, vec![1]);
+        assert!(snapshot.monitors_by_id.contains_key(&2));
     }
 
     #[test]
@@ -415,7 +492,7 @@ mod tests {
 
         // Update with new monitors
         let monitors = vec![
-            MonitorBuilder::new().id(1).filter_script("tx.value > 100").build(),
+            MonitorBuilder::new().id(1).filter_script("tx.value > parse_bigint(100)").build(),
             MonitorBuilder::new().id(2).filter_script("true").build(),
         ];
         manager.update(monitors);
@@ -543,7 +620,7 @@ mod tests {
             MonitorBuilder::new()
                 .id(2)
                 .address("0x0000000000000000000000000000000000000002")
-                .filter_script("tx.value > 0")
+                .filter_script("tx.value > parse_bigint(0)")
                 .build(),
         ];
 

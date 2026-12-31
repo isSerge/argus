@@ -162,7 +162,7 @@ pub fn build_transaction_map(
 /// --- Log Fields (static) ---
 const KEY_LOG_NAME: &str = "name";
 const KEY_LOG_PARAMS: &str = "params";
-const KEY_LOG_ADDRESS: &str = "address";
+pub(crate) const KEY_LOG_ADDRESS: &str = "address";
 const KEY_LOG_INDEX: &str = "log_index";
 const KEY_LOG_BLOCK_NUMBER: &str = "block_number";
 const KEY_LOG_TRANSACTION_HASH: &str = "transaction_hash";

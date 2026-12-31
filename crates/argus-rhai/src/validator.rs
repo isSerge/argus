@@ -1,6 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use alloy::json_abi::JsonAbi;
+use alloy::primitives::AddressError;
 use thiserror::Error;
 
 use super::{
@@ -41,6 +42,23 @@ pub enum RhaiScriptValidationError {
     /// Error during Rhai script evaluation.
     #[error("Rhai evaluation error: {0}")]
     RhaiEvaluationError(#[from] Box<rhai::EvalAltResult>),
+
+    /// A known-typed path is compared against a literal of a different type.
+    #[error("Type mismatch: '{path}' is {expected}, but is compared against {actual}. {advice}")]
+    OperandTypeMismatch {
+        path: String,
+        expected: &'static str,
+        actual: String,
+        advice: &'static str,
+    },
+
+    /// A literal passed to `address("...")` does not parse as an EVM address.
+    #[error("Malformed address(...) literal '{literal}'")]
+    InvalidAddressLiteral {
+        literal: String,
+        #[source]
+        source: AddressError,
+    },
 }
 
 /// Result of Rhai script validation
@@ -135,6 +153,8 @@ impl RhaiScriptValidator {
             }
         }
 
+        self.validate_operand_types(&ast_analysis, abi)?;
+
         // Check if return type is boolean
         self.validate_return_type(&ast_analysis)?;
 
@@ -146,6 +166,15 @@ impl RhaiScriptValidator {
             .any(|field| valid_receipt_fields.contains(field));
 
         Ok(RhaiScriptValidationResult { ast_analysis, requires_receipt })
+    }
+
+    /// Checks literal operands against Argus's runtime types; aliases are skipped.
+    pub fn validate_operand_types(
+        &self,
+        ast_analysis: &ScriptAnalysis,
+        abi: Option<&JsonAbi>,
+    ) -> Result<(), RhaiScriptValidationError> {
+        super::operand_types::validate(&rhai_analyzer::analyze_operands(&ast_analysis.ast), abi)
     }
 
     /// Validates that the script returns a boolean value.
@@ -216,7 +245,7 @@ mod tests {
     #[test]
     fn test_validate_tx_return_type_valid() {
         let validator = create_validator();
-        let script = "tx.value > 100";
+        let script = "tx.value > parse_bigint(100)";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         assert!(validator.validate_return_type(&analysis).is_ok());
     }
@@ -234,7 +263,7 @@ mod tests {
     #[test]
     fn test_validate_log_return_type_valid() {
         let validator = create_validator();
-        let script = "log.address == \"0x123\"";
+        let script = "log.address == address(\"0x0000000000000000000000000000000000000123\")";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         assert!(validator.validate_return_type(&analysis).is_ok());
     }
@@ -270,7 +299,7 @@ mod tests {
     #[test]
     fn test_validate_analysis_valid_tx() {
         let validator = create_validator();
-        let script = "tx.value > 100 && tx.from == \"0x123\"";
+        let script = "tx.value > parse_bigint(100) && tx.from == address(\"0x0000000000000000000000000000000000000123\")";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         let result = validator.validate_analysis(analysis, None);
         assert!(result.is_ok());
@@ -279,7 +308,7 @@ mod tests {
     #[test]
     fn test_validate_analysis_valid_static_log() {
         let validator = create_validator();
-        let script = "log.name == \"Transfer\" && log.address == \"0xabc\""; // Valid log fields
+        let script = "log.name == \"Transfer\" && log.address == address(\"0x0000000000000000000000000000000000000abc\")";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         let abi = serde_json::from_str(erc20_abi_json()).unwrap();
         let result = validator.validate_analysis(analysis, Some(&abi));
@@ -299,7 +328,7 @@ mod tests {
     #[test]
     fn test_validate_analysis_valid_tx_and_log() {
         let validator = create_validator();
-        let script = "tx.value > 100 && log.name == \"Transfer\""; // Valid tx and log fields
+        let script = "tx.value > parse_bigint(100) && log.name == \"Transfer\"";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         let abi = serde_json::from_str(erc20_abi_json()).unwrap();
         let result = validator.validate_analysis(analysis, Some(&abi));
@@ -309,7 +338,7 @@ mod tests {
     #[test]
     fn test_validate_analysis_valid_static_and_dynamic_log() {
         let validator = create_validator();
-        let script = "log.address == \"0xabc\" && log.params.from == \"0x123\"";
+        let script = "log.address == address(\"0x0000000000000000000000000000000000000abc\") && log.params.from == address(\"0x0000000000000000000000000000000000000123\")";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         let abi = serde_json::from_str(erc20_abi_json()).unwrap();
         let result = validator.validate_analysis(analysis, Some(&abi));
@@ -319,7 +348,7 @@ mod tests {
     #[test]
     fn test_validate_analysis_valid_decoded_call() {
         let validator = create_validator();
-        let script = "decoded_call.name == \"transfer\" && decoded_call.params._to == \"0x456\"";
+        let script = "decoded_call.name == \"transfer\" && decoded_call.params._to == address(\"0x0000000000000000000000000000000000000456\")";
         let analysis = validator.compiler.analyze_script(script).unwrap();
         let abi = serde_json::from_str(erc20_abi_json()).unwrap();
         let result = validator.validate_analysis(analysis, Some(&abi));
@@ -383,7 +412,10 @@ mod tests {
     fn test_validate_analysis_sets_requires_receipt() {
         let validator = create_validator();
         for path in get_valid_receipt_rhai_paths() {
-            let analysis = validator.compiler.analyze_script(&format!("{path} > 0")).unwrap();
+            // effective_gas_price carries BigInt; bounded receipt fields stay i64.
+            let literal = if path == "tx.effective_gas_price" { "parse_bigint(0)" } else { "0" };
+            let analysis =
+                validator.compiler.analyze_script(&format!("{path} > {literal}")).unwrap();
             let result = validator.validate_analysis(analysis, None).unwrap();
             assert!(result.requires_receipt, "{path}");
         }
@@ -445,5 +477,255 @@ mod tests {
         assert!(result.ast_analysis.accessed_variables.contains("x"));
         assert!(!result.requires_receipt);
         assert!(!result.ast_analysis.accesses_log_variable);
+    }
+
+    fn assert_operand_mismatch(script: &str, path: &str, expected: &str) {
+        let validator = create_validator();
+        let err = validator.validate_script(script, None).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{rendered}");
+        assert!(rendered.contains(&format!("Type mismatch: '{path}' is {expected}")), "{rendered}");
+    }
+
+    #[test]
+    fn test_operand_types_reject_address_string_both_orders() {
+        let addr = "0x0000000000000000000000000000000000000abc";
+        for (script, path) in [
+            (format!(r#"tx.from == "{addr}""#), "tx.from"),
+            (format!(r#""{addr}" == tx.from"#), "tx.from"),
+            (format!(r#"tx.to != "{addr}""#), "tx.to"),
+            (format!(r#"log.address == "{addr}""#), "log.address"),
+        ] {
+            assert_operand_mismatch(&script, path, "an Address");
+        }
+    }
+
+    #[test]
+    fn test_operand_types_error_names_remediation() {
+        let validator = create_validator();
+        let script = r#"tx.from == "0x1""#;
+        let err = validator.validate_script(script, None).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("raw string literal"), "{rendered}");
+        assert!(rendered.contains(r#"address("0x...")"#), "{rendered}");
+    }
+
+    #[test]
+    fn test_operand_types_reject_bigint_int_literal_both_orders() {
+        for (script, path) in [
+            ("tx.value > 100", "tx.value"),
+            ("100 < tx.value", "tx.value"),
+            ("tx.gas_price == 1", "tx.gas_price"),
+            ("tx.max_fee_per_gas <= 5", "tx.max_fee_per_gas"),
+            ("tx.max_priority_fee_per_gas >= 3", "tx.max_priority_fee_per_gas"),
+            ("tx.effective_gas_price < 2", "tx.effective_gas_price"),
+        ] {
+            assert_operand_mismatch(script, path, "a BigInt");
+        }
+    }
+
+    #[test]
+    fn test_operand_types_reject_bigint_float_literal() {
+        assert_operand_mismatch("tx.value > 1.5", "tx.value", "a BigInt");
+    }
+
+    #[test]
+    fn test_operand_types_error_names_bigint_remediation() {
+        let validator = create_validator();
+        let err = validator.validate_script("tx.value > 100", None).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("integer literal 100"), "{rendered}");
+        assert!(rendered.contains("parse_bigint(...) or to_bigint()"), "{rendered}");
+    }
+
+    #[test]
+    fn test_operand_types_reject_membership_raw_string_elements() {
+        let addr = "0x0000000000000000000000000000000000000abc";
+        for (script, path) in [
+            (format!(r#"tx.from in ["{addr}"]"#), "tx.from"),
+            (format!(r#"["{addr}"].contains(tx.from)"#), "tx.from"),
+            (format!(r#"tx.to in ["{addr}", "{addr}"]"#), "tx.to"),
+            // A dynamic element prevents constant-folding of the array.
+            (format!(r#"tx.from in [tx.to, "{addr}"]"#), "tx.from"),
+        ] {
+            assert_operand_mismatch(&script, path, "an Address");
+        }
+    }
+
+    #[test]
+    fn test_operand_types_membership_error_names_element_remediation() {
+        let validator = create_validator();
+        let err = validator.validate_script(r#"tx.from in ["0x1"]"#, None).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("raw string element"), "{rendered}");
+        assert!(rendered.contains("array elements"), "{rendered}");
+    }
+
+    #[test]
+    fn test_operand_types_reject_malformed_address_literal() {
+        let validator = create_validator();
+        let err = validator
+            .validate_script(r#"address("0xzz00000000000000000000000000000000000000")"#, None)
+            .unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(
+            matches!(err, RhaiScriptValidationError::InvalidAddressLiteral { .. }),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Malformed address(...) literal"), "{rendered}");
+        let RhaiScriptValidationError::InvalidAddressLiteral { literal: got, source } = err else {
+            unreachable!()
+        };
+        assert_eq!(got, "0xzz00000000000000000000000000000000000000");
+        assert!(matches!(source, AddressError::Hex(_)), "{source}");
+    }
+
+    #[test]
+    fn test_operand_types_validate_address_literal_in_short_circuit_branch() {
+        let validator = create_validator();
+        let err = validator
+            .validate_script(r#"tx.value > parse_bigint(0) || address("nope") == tx.from"#, None)
+            .unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(
+            matches!(err, RhaiScriptValidationError::InvalidAddressLiteral { .. }),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn test_operand_types_reject_short_circuit_comparison() {
+        assert_operand_mismatch(
+            r#"tx.value > parse_bigint(0) && tx.from == "0x1""#,
+            "tx.from",
+            "an Address",
+        );
+    }
+
+    #[test]
+    fn test_operand_types_accept_wrapped_operands() {
+        let validator = create_validator();
+        let addr = "0x0000000000000000000000000000000000000abc";
+        for script in [
+            format!(r#"tx.from == address("{addr}")"#),
+            format!(r#"tx.from in [address("{addr}")]"#),
+            format!(r#"[address("{addr}")].contains(tx.from)"#),
+            "tx.value > parse_bigint(100)".to_string(),
+            "tx.value > parse_bigint(\"100\")".to_string(),
+            // Bounded receipt fields are i64 and keep integer literals.
+            "tx.gas_used > 0".to_string(),
+            "tx.status == 1".to_string(),
+        ] {
+            let result = validator.validate_script(&script, None);
+            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
+        }
+    }
+
+    #[test]
+    fn test_operand_types_skip_aliases_and_dynamic_operands() {
+        let validator = create_validator();
+        for script in [
+            r#"let a = "0x1"; tx.from == a"#,
+            r#"let a = tx.from; a == "0x1""#,
+            r#"log.name == "Transfer""#,
+        ] {
+            let result = validator.validate_script(script, None);
+            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
+        }
+    }
+
+    #[test]
+    fn test_operand_types_reject_abi_param_mismatches() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(erc20_abi_json()).unwrap();
+
+        for (script, path) in [
+            (r#"log.params.from == "0x1""#, "log.params.from"),
+            (r#""0x1" == log.params.to"#, "log.params.to"),
+            (r#"decoded_call.params._to == "0x1""#, "decoded_call.params._to"),
+            (r#"log.params.value > 1000"#, "log.params.value"),
+            (r#"decoded_call.params._value < 5"#, "decoded_call.params._value"),
+        ] {
+            let err = validator.validate_script(script, Some(&abi)).unwrap_err();
+            let rendered = format!("{err:#}");
+            assert!(
+                matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }),
+                "{script} => {rendered}"
+            );
+            assert!(rendered.contains(&format!("'{path}'")), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn test_operand_types_accept_abi_params_of_matching_type() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(erc20_abi_json()).unwrap();
+        let addr = "0x0000000000000000000000000000000000000abc";
+
+        for script in [
+            format!(r#"log.params.from == address("{addr}")"#),
+            format!(r#"decoded_call.params._to == address("{addr}")"#),
+            r#"log.params.value > parse_bigint(1000)"#.to_string(),
+            r#"decoded_call.params._value > parse_bigint("5")"#.to_string(),
+        ] {
+            let result = validator.validate_script(&script, Some(&abi));
+            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
+        }
+    }
+
+    /// Conflicting or unsupported ABI parameter types are not guessed.
+    #[test]
+    fn test_operand_types_skip_conflicting_abi_param_names() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(
+            r#"[
+                {"type":"event","name":"A","inputs":[{"name":"x","type":"address","indexed":false}],"anonymous":false},
+                {"type":"event","name":"B","inputs":[{"name":"x","type":"uint256","indexed":false}],"anonymous":false},
+                {"type":"event","name":"C","inputs":[{"name":"w","type":"address","indexed":false}],"anonymous":false},
+                {"type":"event","name":"D","inputs":[{"name":"w","type":"string","indexed":false}],"anonymous":false},
+                {"type":"event","name":"E","inputs":[{"name":"z","type":"address[]","indexed":false}],"anonymous":false},
+                {"type":"event","name":"F","inputs":[{"name":"v","type":"address","indexed":false}],"anonymous":false}
+            ]"#,
+        )
+        .unwrap();
+
+        for script in
+            [r#"log.params.x == "0x1""#, r#"log.params.w == "0x1""#, r#"log.params.z == "0x1""#]
+        {
+            let result = validator.validate_script(script, Some(&abi));
+            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
+        }
+        let err = validator.validate_script(r#"log.params.v == "0x1""#, Some(&abi)).unwrap_err();
+        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{err:#}");
+    }
+
+    /// Event and function parameter types must not leak across roots.
+    #[test]
+    fn test_operand_types_type_event_and_function_params_independently() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(
+            r#"[
+                {"type":"event","name":"A","inputs":[{"name":"x","type":"address","indexed":false}],"anonymous":false},
+                {"type":"function","name":"f","inputs":[{"name":"x","type":"uint256"}],"stateMutability":"nonpayable","outputs":[]}
+            ]"#,
+        )
+        .unwrap();
+        let addr = "0x0000000000000000000000000000000000000abc";
+
+        let err = validator.validate_script(r#"log.params.x == "0x1""#, Some(&abi)).unwrap_err();
+        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{err:#}");
+        let result =
+            validator.validate_script(&format!(r#"log.params.x == address("{addr}")"#), Some(&abi));
+        assert!(result.is_ok(), "{:?}", result.err().map(|e| format!("{e:#}")));
+
+        let err =
+            validator.validate_script(r#"decoded_call.params.x == 1"#, Some(&abi)).unwrap_err();
+        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{err:#}");
+        for script in
+            [r#"decoded_call.params.x == "0x1""#, r#"decoded_call.params.x == parse_bigint(1)"#]
+        {
+            let result = validator.validate_script(script, Some(&abi));
+            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
+        }
     }
 }

@@ -720,7 +720,7 @@ mod tests {
     async fn test_monitor_validation_success_tx_monitor() {
         let validator = create_monitor_validator(&[], None).await;
         // Valid: tx monitor accesses tx, no address/ABI required
-        let monitor = create_test_monitor(2, None, None, "tx.value > 0", vec![]);
+        let monitor = create_test_monitor(2, None, None, "tx.value > parse_bigint(0)", vec![]);
         let result = validator.validate(&monitor);
         assert!(result.is_ok());
     }
@@ -733,11 +733,59 @@ mod tests {
             3,
             Some("0x0000000000000000000000000000000000000123"),
             None,
-            "tx.from == \"0x456\"",
+            "tx.from == address(\"0x0000000000000000000000000000000000000456\")",
             vec![],
         );
         let result = validator.validate(&monitor);
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_monitor_validation_failure_raw_string_address_operand() {
+        let validator = create_monitor_validator(&[], None).await;
+        let invalid_monitor = create_test_monitor(1, None, None, r#"tx.from == "0x456""#, vec![]);
+        let result = validator.validate(&invalid_monitor);
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                MonitorValidationError::ScriptError {
+                    error: RhaiScriptValidationError::OperandTypeMismatch { path, .. },
+                    ..
+                } if path == "tx.from"
+            ),
+            "{err:#}"
+        );
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("'tx.from' is an Address"), "{rendered}");
+        assert!(rendered.contains(r#"construct the operand with address("0x...")"#), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn test_monitor_validation_failure_integer_bigint_operand() {
+        let validator = create_monitor_validator(&[], None).await;
+        let invalid_monitor = create_test_monitor(1, None, None, "tx.value > 100", vec![]);
+        let result = validator.validate(&invalid_monitor);
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                MonitorValidationError::ScriptError {
+                    error: RhaiScriptValidationError::OperandTypeMismatch { path, .. },
+                    ..
+                } if path == "tx.value"
+            ),
+            "{err:#}"
+        );
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("'tx.value' is a BigInt"), "{rendered}");
+        assert!(rendered.contains("integer literal 100"), "{rendered}");
+        assert!(
+            rendered.contains("wrap the literal with parse_bigint(...) or to_bigint()"),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]
@@ -832,8 +880,13 @@ mod tests {
     async fn test_monitor_validation_failure_unknown_action() {
         let actions = vec![create_test_action("existing_action")];
         let validator = create_monitor_validator(&actions, None).await;
-        let invalid_monitor =
-            create_test_monitor(1, None, None, "tx.value > 0", vec!["unknown_action".to_string()]);
+        let invalid_monitor = create_test_monitor(
+            1,
+            None,
+            None,
+            "tx.value > parse_bigint(0)",
+            vec!["unknown_action".to_string()],
+        );
         let result = validator.validate(&invalid_monitor);
 
         assert!(result.is_err());
@@ -916,7 +969,7 @@ mod tests {
     async fn test_monitor_validation_success_no_log_access_no_abi_no_address() {
         let validator = create_monitor_validator(&[], None).await;
         // Valid: no log access, so no address/ABI required
-        let monitor = create_test_monitor(1, None, None, "tx.value > 100", vec![]);
+        let monitor = create_test_monitor(1, None, None, "tx.value > parse_bigint(100)", vec![]);
         assert!(validator.validate(&monitor).is_ok());
     }
 
@@ -1018,7 +1071,7 @@ mod tests {
         // Invalid: address is not a valid hex string, but no log data is accessed
         let invalid_addr = "not-a-valid-address";
         let invalid_monitor =
-            create_test_monitor(1, Some(invalid_addr), None, "tx.value > 0", vec![]);
+            create_test_monitor(1, Some(invalid_addr), None, "tx.value > parse_bigint(0)", vec![]);
         let result = validator.validate(&invalid_monitor);
 
         assert!(result.is_err());

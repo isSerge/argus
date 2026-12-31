@@ -988,13 +988,14 @@ mod tests {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
-        // BigInt/int comparison must error at runtime, not silently evaluate to
-        // false (pre-0.1.9 behavior); the error aborts only this monitor.
+        // The alias bypasses admission checks so evaluation reaches the runtime error.
         let bad_monitor = MonitorBuilder::new()
             .id(1)
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
-            .filter_script(r#"log.name == "Transfer" && log.params.value > 1000"#)
+            .filter_script(
+                r#"let threshold = 1000; log.name == "Transfer" && log.params.value > threshold"#,
+            )
             .actions(vec!["bad_action".to_string()])
             .build();
         let healthy_log_monitor = MonitorBuilder::new()
@@ -1040,10 +1041,10 @@ mod tests {
             .filter_script(r#"tx.value > parse_bigint("100")"#)
             .actions(vec!["action1".to_string()])
             .build();
-        // Address == string is a runtime error; construct via address(...) instead.
+        // The alias bypasses admission checks so evaluation reaches the runtime error.
         let bad_monitor = MonitorBuilder::new()
             .id(2)
-            .filter_script(r#"tx.from == "0x456""#)
+            .filter_script(r#"let raw = "0x456"; tx.from == raw"#)
             .actions(vec!["bad_action".to_string()])
             .build();
         let healthy_after = MonitorBuilder::new()

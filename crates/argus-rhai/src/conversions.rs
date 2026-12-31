@@ -437,9 +437,8 @@ mod tests {
 
         let map = build_transaction_map(&tx, Some(&receipt));
 
-        // cast::<Address> pins the variant: a `*`-deref here would store the
-        // inner FixedBytes<20>, which no Rhai address operators are registered
-        // against.
+        // `cast::<Address>` pins that the Dynamic holds `Address`, not
+        // `FixedBytes<20>` or `String`.
         assert_eq!(map.get("from").unwrap().clone().cast::<Address>(), tx.from());
         assert_eq!(map.get("to").unwrap().clone().cast::<Address>(), to_addr);
 

@@ -189,7 +189,7 @@ impl RhaiScriptValidator {
         ast_analysis: &ScriptAnalysis,
         abi: Option<&JsonAbi>,
     ) -> Result<(), RhaiScriptValidationError> {
-        super::operand_types::validate(&rhai_analyzer::analyze_operands(&ast_analysis.ast), abi)
+        super::operand_types::validate(&ast_analysis.operand_analysis, abi)
     }
 
     /// Validates that the script returns a boolean value.

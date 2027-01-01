@@ -21,6 +21,7 @@ use crate::conversions::KEY_LOG_ADDRESS;
 const ADDRESS_ADVICE: &str = r#"construct the operand with address("0x...")"#;
 const ADDRESS_ELEMENT_ADVICE: &str = r#"construct array elements with address("0x...")"#;
 const BIGINT_ADVICE: &str = "wrap the literal with parse_bigint(...) or to_bigint()";
+const BIGINT_ELEMENT_ADVICE: &str = "wrap array elements with parse_bigint(...) or to_bigint()";
 
 const LOG_PARAM_PREFIX: &str = "log.params.";
 const CALL_PARAM_PREFIX: &str = "decoded_call.params.";
@@ -160,53 +161,57 @@ pub(crate) fn validate(
     Ok(())
 }
 
+/// Returns `OperandTypeMismatch` for any literal against a known kind: no
+/// Rhai literal can denote an Address or BigInt.
+fn mismatch(
+    path: &str,
+    kind: OperandKind,
+    literal: &LiteralValue,
+    element: bool,
+) -> RhaiScriptValidationError {
+    let actual = match (literal, element) {
+        (LiteralValue::String(lit), false) => format!(r#"raw string literal "{lit}""#),
+        (LiteralValue::String(lit), true) => format!(r#"raw string element "{lit}""#),
+        (LiteralValue::Integer(value), false) => format!("integer literal {value}"),
+        (LiteralValue::Integer(value), true) => format!("integer element {value}"),
+        (LiteralValue::Float(value), false) => format!("float literal {value}"),
+        (LiteralValue::Float(value), true) => format!("float element {value}"),
+    };
+    let advice = match (kind, element) {
+        (OperandKind::Address, false) => ADDRESS_ADVICE,
+        (OperandKind::Address, true) => ADDRESS_ELEMENT_ADVICE,
+        (OperandKind::BigInt, false) => BIGINT_ADVICE,
+        (OperandKind::BigInt, true) => BIGINT_ELEMENT_ADVICE,
+    };
+    RhaiScriptValidationError::OperandTypeMismatch {
+        path: path.to_string(),
+        expected: kind.display(),
+        actual,
+        advice,
+    }
+}
+
 fn check_comparison(
     fact: &LiteralComparison,
     known: &KnownPaths,
 ) -> Result<(), RhaiScriptValidationError> {
-    let Some(kind) = known.kind_of(&fact.path) else {
-        return Ok(());
-    };
-    let (expected, actual, advice) = match (kind, &fact.literal) {
-        (OperandKind::Address, LiteralValue::String(literal)) => (
-            OperandKind::Address.display(),
-            format!("raw string literal \"{literal}\""),
-            ADDRESS_ADVICE,
-        ),
-        (OperandKind::BigInt, LiteralValue::Integer(value)) => {
-            (OperandKind::BigInt.display(), format!("integer literal {value}"), BIGINT_ADVICE)
-        }
-        (OperandKind::BigInt, LiteralValue::Float(value)) => {
-            (OperandKind::BigInt.display(), format!("float literal {value}"), BIGINT_ADVICE)
-        }
-        _ => return Ok(()),
-    };
-    Err(RhaiScriptValidationError::OperandTypeMismatch {
-        path: fact.path.clone(),
-        expected,
-        actual,
-        advice,
-    })
+    match known.kind_of(&fact.path) {
+        Some(kind) => Err(mismatch(&fact.path, kind, &fact.literal, false)),
+        None => Ok(()),
+    }
 }
 
 fn check_membership(
     fact: &LiteralMembership,
     known: &KnownPaths,
 ) -> Result<(), RhaiScriptValidationError> {
-    if known.kind_of(&fact.path) != Some(OperandKind::Address) {
-        return Ok(());
+    match known.kind_of(&fact.path) {
+        Some(kind) => match fact.literals.first() {
+            Some(literal) => Err(mismatch(&fact.path, kind, literal, true)),
+            None => Ok(()),
+        },
+        None => Ok(()),
     }
-    for literal in &fact.literals {
-        if let LiteralValue::String(lit) = literal {
-            return Err(RhaiScriptValidationError::OperandTypeMismatch {
-                path: fact.path.clone(),
-                expected: OperandKind::Address.display(),
-                actual: format!("raw string element \"{lit}\""),
-                advice: ADDRESS_ELEMENT_ADVICE,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Rejects malformed literal addresses during admission.

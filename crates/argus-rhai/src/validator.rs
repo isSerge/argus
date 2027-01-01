@@ -575,6 +575,121 @@ mod tests {
     }
 
     #[test]
+    fn test_operand_types_known_paths_reject_every_literal_variant() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(erc20_abi_json()).unwrap();
+        let addr = "0x0000000000000000000000000000000000000abc";
+
+        let comparisons: [(&str, &str, String, &str, &str); 7] = [
+            (
+                "an Address",
+                "tx.from",
+                format!(r#"tx.from == "{addr}""#),
+                "raw string literal",
+                r#"address("0x...")"#,
+            ),
+            (
+                "an Address",
+                "tx.from",
+                "tx.from == 0".to_string(),
+                "integer literal",
+                r#"address("0x...")"#,
+            ),
+            (
+                "an Address",
+                "tx.from",
+                "tx.from != 5".to_string(),
+                "integer literal",
+                r#"address("0x...")"#,
+            ),
+            (
+                "an Address",
+                "tx.from",
+                "tx.from == 1.5".to_string(),
+                "float literal",
+                r#"address("0x...")"#,
+            ),
+            (
+                "a BigInt",
+                "tx.value",
+                r#"tx.value == "100""#.to_string(),
+                "raw string literal",
+                "parse_bigint(...)",
+            ),
+            (
+                "a BigInt",
+                "tx.value",
+                "tx.value > 1000".to_string(),
+                "integer literal",
+                "parse_bigint(...)",
+            ),
+            (
+                "a BigInt",
+                "tx.value",
+                "tx.value > 1.5".to_string(),
+                "float literal",
+                "parse_bigint(...)",
+            ),
+        ];
+        let memberships: [(&str, &str, String, &str, &str); 6] = [
+            (
+                "an Address",
+                "tx.from",
+                format!(r#"tx.from in ["{addr}"]"#),
+                "raw string element",
+                "array elements",
+            ),
+            (
+                "an Address",
+                "tx.from",
+                "tx.from in [0,1]".to_string(),
+                "integer element",
+                "array elements",
+            ),
+            (
+                "an Address",
+                "tx.to",
+                "tx.to in [2.5]".to_string(),
+                "float element",
+                "array elements",
+            ),
+            (
+                "a BigInt",
+                "log.params.value",
+                r#"log.params.value in ["100"]"#.to_string(),
+                "raw string element",
+                "array elements with parse_bigint",
+            ),
+            (
+                "a BigInt",
+                "tx.value",
+                "tx.value in [1000,2000]".to_string(),
+                "integer element",
+                "array elements with parse_bigint",
+            ),
+            (
+                "a BigInt",
+                "tx.value",
+                "tx.value in [1.5]".to_string(),
+                "float element",
+                "array elements with parse_bigint",
+            ),
+        ];
+
+        for (kind, path, script, actual, advice) in comparisons.into_iter().chain(memberships) {
+            let err = validator.validate_script(&script, Some(&abi)).unwrap_err();
+            let rendered = format!("{err:#}");
+            assert!(
+                matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }),
+                "{script} => {rendered}"
+            );
+            assert!(rendered.contains(&format!("'{path}' is {kind}")), "{script} => {rendered}");
+            assert!(rendered.contains(actual), "{script} => {rendered}");
+            assert!(rendered.contains(advice), "{script} => {rendered}");
+        }
+    }
+
+    #[test]
     fn test_operand_types_reject_malformed_address_literal() {
         let validator = create_validator();
         let err = validator
@@ -625,6 +740,8 @@ mod tests {
             format!(r#"[address("{addr}")].contains(tx.from)"#),
             "tx.value > parse_bigint(100)".to_string(),
             "tx.value > parse_bigint(\"100\")".to_string(),
+            // Membership with explicit constructors stays admitted.
+            "tx.value in [parse_bigint(1000)]".to_string(),
             // Bounded receipt fields are i64 and keep integer literals.
             "tx.gas_used > 0".to_string(),
             "tx.status == 1".to_string(),
@@ -726,19 +843,21 @@ mod tests {
         let addr = "0x0000000000000000000000000000000000000abc";
 
         let err = validator.validate_script(r#"log.params.x == "0x1""#, Some(&abi)).unwrap_err();
-        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{err:#}");
+        let rendered = format!("{err:#}");
+        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{rendered}");
+        assert!(rendered.contains("an Address"), "{rendered}");
         let result =
             validator.validate_script(&format!(r#"log.params.x == address("{addr}")"#), Some(&abi));
         assert!(result.is_ok(), "{:?}", result.err().map(|e| format!("{e:#}")));
 
+        // The function root types the same name as BigInt, not Address.
         let err =
-            validator.validate_script(r#"decoded_call.params.x == 1"#, Some(&abi)).unwrap_err();
-        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{err:#}");
-        for script in
-            [r#"decoded_call.params.x == "0x1""#, r#"decoded_call.params.x == parse_bigint(1)"#]
-        {
-            let result = validator.validate_script(script, Some(&abi));
-            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
-        }
+            validator.validate_script(r#"decoded_call.params.x == "0x1""#, Some(&abi)).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(matches!(err, RhaiScriptValidationError::OperandTypeMismatch { .. }), "{rendered}");
+        assert!(rendered.contains("a BigInt"), "{rendered}");
+        let result =
+            validator.validate_script(r#"decoded_call.params.x == parse_bigint(1)"#, Some(&abi));
+        assert!(result.is_ok(), "{:?}", result.err().map(|e| format!("{e:#}")));
     }
 }

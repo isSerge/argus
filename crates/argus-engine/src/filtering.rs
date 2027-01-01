@@ -974,7 +974,8 @@ mod tests {
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
             .filter_script(&format!(
-                r#"tx.from == address("{}") && log.address == address("{}") && log.params.from == address("{}")"#,
+                r#"tx.from == address("{}") && tx.from in [address("{}")] && log.address == address("{}") && log.params.from == address("{}")"#,
+                sender.to_checksum(None),
                 sender.to_checksum(None),
                 CONTRACT_ADDRESS.to_checksum(None),
                 from_param.to_checksum(None),

@@ -442,12 +442,25 @@ mod tests {
                 .abi_name("erc20")
                 .filter_script(r#"log.name == "Transfer" && log.params.value > parse_bigint(1000)"#)
                 .build(),
+            MonitorBuilder::new()
+                .id(3)
+                .abi_name("erc20")
+                .filter_script(r#"log.name == "Transfer" && log.params.value in [1000]"#)
+                .build(),
+            MonitorBuilder::new()
+                .id(4)
+                .abi_name("erc20")
+                .filter_script(
+                    r#"log.name == "Transfer" && log.params.value in [parse_bigint(1000)]"#,
+                )
+                .build(),
         ];
 
         let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
 
-        assert_eq!(snapshot.skipped, vec![1]);
+        assert_eq!(snapshot.skipped, vec![1, 3]);
         assert!(snapshot.monitors_by_id.contains_key(&2));
+        assert!(snapshot.monitors_by_id.contains_key(&4));
     }
 
     #[test]

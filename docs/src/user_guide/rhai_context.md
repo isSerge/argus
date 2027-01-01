@@ -78,8 +78,10 @@ log.name == "Transfer" && log.params.value > usdc(1_000_000)
 
 Address fields are an `Address` type. Wrap address literals in `address("0x…")` — parsing is
 case-insensitive, and malformed input raises an error. Comparing an `Address` directly against a
-raw string (including through `in`/`contains` over string arrays) raises a mismatch error instead
-of returning `false`.
+raw string (including through `in`/`contains` over string arrays) is a type mismatch, never a
+silent `false`: direct literal mismatches are rejected during API validation and startup/reload;
+alias/dynamic mismatches that admission cannot prove are isolated to the failing monitor/item
+during evaluation.
 
 For more practical examples of using `tx` and `log` data in Rhai scripts, refer to the [Example Gallery](../examples/gallery.md).
 

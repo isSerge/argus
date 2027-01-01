@@ -391,7 +391,8 @@ impl RhaiFilteringEngine {
     ///    [`AST`] is evaluated. A match creates action entries via
     ///    [`create_log_matches`](Self::create_log_matches) and marks the
     ///    monitor to prevent re-evaluation in the tx-only pass.
-    /// 4. Script `RuntimeError`s are isolated per [`Self::log_runtime_error`].
+    /// 4. Evaluation failures (`RuntimeError`, `ExecutionTimeout`) are
+    ///    isolated per monitor via [`Self::eval_isolated`].
     ///
     /// A monitor can match **multiple logs** in one transaction (e.g. a global
     /// ERC20 monitor matching all Transfer events). Each matching log produces
@@ -444,21 +445,7 @@ impl RhaiFilteringEngine {
                 // 4. Push and Rewind
                 scope.push("log", LogProxy(Some(decoded_log.clone())));
 
-                let eval_result = self.eval_ast_bool_secure(ast, &mut scope);
-
-                // Rewind instantly removes `log` from the scope without dropping the `tx` map
-                scope.rewind(base_len);
-
-                let is_match = match eval_result {
-                    Ok(is_match) => is_match,
-                    Err(RhaiError::RuntimeError(e)) => {
-                        Self::log_runtime_error(&cm.monitor, &e);
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                };
-
-                if is_match {
+                if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len)?.unwrap_or(false) {
                     self.create_log_matches(context, &cm.monitor, &decoded_log);
                 }
             }
@@ -482,6 +469,9 @@ impl RhaiFilteringEngine {
     ///   `TransactionMatch`.
     /// - If both conditions were true → only the `LogMatch` from pass 1 is
     ///   kept.
+    ///
+    /// Evaluation failures are isolated per monitor via
+    /// [`Self::eval_isolated`].
     fn evaluate_tx_aware_monitors(
         &self,
         context: &mut EvaluationContext<'_>,
@@ -508,19 +498,7 @@ impl RhaiFilteringEngine {
             scope.push("log", LogProxy(None));
             scope.push("decoded_call", CallProxy(decoded_call));
 
-            let eval_result = self.eval_ast_bool_secure(ast, &mut scope);
-            scope.rewind(base_len);
-
-            let is_match = match eval_result {
-                Ok(is_match) => is_match,
-                Err(RhaiError::RuntimeError(e)) => {
-                    Self::log_runtime_error(&cm.monitor, &e);
-                    continue;
-                }
-                Err(err) => return Err(err),
-            };
-
-            if is_match {
+            if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len)?.unwrap_or(false) {
                 self.create_tx_matches(context, &cm.monitor);
             }
         }
@@ -579,13 +557,38 @@ impl RhaiFilteringEngine {
         }
     }
 
+    /// Evaluates one monitor's AST with per-monitor error isolation:
+    /// returns `Ok(None)` for isolated `RuntimeError`/`ExecutionTimeout`
+    /// while propagating other errors. Always rewinds the scope to
+    /// `base_len` before classification.
+    fn eval_isolated(
+        &self,
+        monitor: &Monitor,
+        ast: &AST,
+        scope: &mut Scope<'_>,
+        base_len: usize,
+    ) -> Result<Option<bool>, RhaiError> {
+        let eval_result = self.eval_ast_bool_secure(ast, scope);
+        // Rewind instantly removes `log` from the scope without dropping the `tx` map
+        scope.rewind(base_len);
+
+        match eval_result {
+            Ok(is_match) => Ok(Some(is_match)),
+            Err(err @ (RhaiError::RuntimeError(_) | RhaiError::ExecutionTimeout { .. })) => {
+                Self::log_evaluation_error(monitor, &err);
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     // TODO: quarantine deterministic failures and expose per-monitor error counts.
-    fn log_runtime_error(monitor: &Monitor, error: &EvalAltResult) {
+    fn log_evaluation_error(monitor: &Monitor, error: &RhaiError) {
         tracing::error!(
             monitor_id = monitor.id,
             monitor_name = %monitor.name,
             error = %format!("{error:#}"),
-            "Monitor script runtime error; monitor skipped for this item"
+            "Monitor script evaluation failed; monitor skipped for this item"
         );
     }
 
@@ -831,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn test_evaluate_item_script_exceeding_execution_timeout() {
+    fn test_evaluate_item_execution_timeout_isolated() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
 
         let monitor = MonitorBuilder::new()
@@ -855,13 +858,60 @@ mod tests {
         let item = CorrelatedBlockItem::new(tx, vec![], None);
 
         let start = Instant::now();
-        let result = engine.evaluate_item(&item);
+        let matches =
+            engine.evaluate_item(&item).expect("execution timeout is isolated per monitor");
 
-        assert!(matches!(
-            result,
-            Err(RhaiError::ExecutionTimeout { timeout }) if timeout == Duration::from_millis(100)
-        ));
+        assert!(matches.is_empty());
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn test_evaluate_item_execution_timeout_isolated_siblings_still_match() {
+        let abi_service = create_test_abi_service(&[]);
+
+        let healthy_before = MonitorBuilder::new()
+            .id(1)
+            .filter_script(r#"tx.value > parse_bigint("100")"#)
+            .actions(vec!["action_before".to_string()])
+            .build();
+        let spinning = MonitorBuilder::new()
+            .id(2)
+            .filter_script("let x = 0; while x >= 0 { x += 1; } x < 0")
+            .actions(vec!["spin_action".to_string()])
+            .build();
+        let healthy_after = MonitorBuilder::new()
+            .id(3)
+            .filter_script(r#"tx.value > parse_bigint("50")"#)
+            .actions(vec!["action_after".to_string()])
+            .build();
+
+        // Unlimited operations: the wall-clock deadline is the only bound.
+        let config = RhaiConfig {
+            max_operations: 0,
+            execution_timeout: Duration::from_millis(100),
+            ..RhaiConfig::default()
+        };
+        let compiler = Arc::new(RhaiCompiler::new(config.clone()));
+        let monitor_manager = Arc::new(MonitorManager::new(
+            vec![healthy_before, spinning, healthy_after],
+            compiler,
+            abi_service.clone(),
+        ));
+        let engine = RhaiFilteringEngine::new(abi_service, config, Arc::clone(&monitor_manager));
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let item = CorrelatedBlockItem::new(tx, vec![], None);
+
+        let matches = engine.evaluate_item(&item).expect(
+            "execution timeout is isolated per monitor; earlier and later siblings still match",
+        );
+        let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 3]);
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "the spinning monitor must reach evaluation, not admission skip"
+        );
     }
 
     #[test]

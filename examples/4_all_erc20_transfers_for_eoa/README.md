@@ -34,8 +34,8 @@ monitors:
     # Filter for all Transfer events involving a specific address
     filter_script: |
       log.name == "Transfer" 
-      && log.params.to == "0xE4b8583cCB95b25737C016ac88E539D0605949e8" 
-      || log.params.from == "0xE4b8583cCB95b25737C016ac88E539D0605949e8"
+      && log.params.to == address("0xE4b8583cCB95b25737C016ac88E539D0605949e8")
+      || log.params.from == address("0xE4b8583cCB95b25737C016ac88E539D0605949e8")
     actions:
       - 'Stdout ERC20 Transfers'
 ```

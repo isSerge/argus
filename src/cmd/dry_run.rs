@@ -584,7 +584,7 @@ mod tests {
         // Arrange
         let from_block = 100;
         let to_block = 100;
-        let monitor_script = "tx.value > 100";
+        let monitor_script = "tx.value > parse_bigint(\"100\")";
 
         // Create a mock data source that returns an error
         let mut mock_data_source = MockDataSource::new();

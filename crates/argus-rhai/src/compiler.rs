@@ -2,12 +2,12 @@
 //! Compiles Rhai scripts into an intermediate representation (AST), performs
 //! analysis and stores them in local cache.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use argus_core::config::RhaiConfig;
 use dashmap::DashMap;
 use rhai::{AST, Engine};
-use rhai_analyzer::{RhaiAnalyzerExt, ScriptAnalysisResult};
+use rhai_analyzer::{OperandAnalysis, RhaiAnalyzerExt, ScriptAnalysisResult};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -39,6 +39,8 @@ pub struct ScriptAnalysis {
     /// This helps optimize event filtering by only considering relevant
     /// event signatures.
     pub accessed_log_event_names: HashSet<String>,
+
+    pub operand_analysis: Arc<OperandAnalysis>,
 }
 
 /// A type alias for the hash of a Rhai script.
@@ -50,6 +52,7 @@ type ScriptHash = [u8; 32];
 pub struct RhaiCompiler {
     /// The Rhai engine used for compiling scripts.
     pub engine: Arc<Engine>,
+    pub(crate) execution_timeout: Duration,
     /// A cache that stores the analysis results of scripts.
     cache: DashMap<ScriptHash, ScriptAnalysis>,
 }
@@ -65,9 +68,10 @@ pub enum RhaiCompilerError {
 impl RhaiCompiler {
     /// Creates a new instance of the Rhai compiler.
     pub fn new(rhai_config: RhaiConfig) -> Self {
+        let execution_timeout = rhai_config.execution_timeout;
         let engine = create_engine(rhai_config);
 
-        RhaiCompiler { engine: Arc::new(engine), cache: DashMap::new() }
+        RhaiCompiler { engine: Arc::new(engine), execution_timeout, cache: DashMap::new() }
     }
 
     /// A helper function to compute the hash of a script.
@@ -113,9 +117,12 @@ impl RhaiCompiler {
         // `log.name`.
         let accessed_log_event_names = string_comparisons.remove("log.name").unwrap_or_default();
 
+        let operand_analysis = Arc::new(rhai_analyzer::analyze_operands(&ast));
+
         // Create the ScriptAnalysis struct
         let analysis = ScriptAnalysis {
             ast: Arc::new(ast),
+            operand_analysis,
             accessed_variables: Arc::new(accessed_variables),
             accesses_log_variable,
             local_variables,
@@ -215,6 +222,7 @@ mod tests {
         // location.
         assert!(Arc::ptr_eq(&first_result.ast, &second_result.ast));
         assert!(Arc::ptr_eq(&first_result.accessed_variables, &second_result.accessed_variables));
+        assert!(Arc::ptr_eq(&first_result.operand_analysis, &second_result.operand_analysis));
         assert_eq!(first_result.accesses_log_variable, second_result.accesses_log_variable);
     }
 
@@ -255,6 +263,7 @@ mod tests {
 
         assert!(!analysis1.accesses_log_variable);
         assert!(analysis2.accesses_log_variable);
+        assert!(!Arc::ptr_eq(&analysis1.operand_analysis, &analysis2.operand_analysis));
     }
 
     #[test]

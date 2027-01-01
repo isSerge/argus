@@ -187,8 +187,8 @@ impl MonitorValidator {
         let (parsed_address, is_global_log_monitor) =
             self.address_validator.parse_and_validate(monitor)?;
 
-        // Retrieve ABI if available
-        let abi_json = self.get_monitor_abi_json(monitor, parsed_address);
+        let abi_json =
+            self.abi_service.get_monitor_abi(monitor.abi_name.as_deref(), parsed_address);
 
         // Validate the script
         let script_validation_result = self.validate_script(monitor, abi_json.as_deref())?;
@@ -239,27 +239,6 @@ impl MonitorValidator {
         self.script_validator.validate_script(&monitor.filter_script, abi).map_err(|e| {
             MonitorValidationError::ScriptError { monitor_name: monitor.name.clone(), error: e }
         })
-    }
-
-    /// Gets the ABI JSON for the monitor based on its configuration.
-    /// Returns Some if an ABI name is provided, or if a contract address is
-    /// provided and a cached contract exists for that address.
-    fn get_monitor_abi_json(
-        &self,
-        monitor: &MonitorConfig,
-        parsed_address: Option<Address>,
-    ) -> Option<Arc<JsonAbi>> {
-        if let Some(abi_name) = &monitor.abi_name {
-            // If an ABI name is provided, always use get_abi_by_name
-            // This works for both contract-specific and global monitors
-            self.abi_service.get_abi_by_name(abi_name)
-        } else if let Some(address) = parsed_address {
-            // For contract-specific monitors without explicit ABI name,
-            // try to get a cached contract by address
-            self.abi_service.get_abi(address).map(|c| c.abi.clone())
-        } else {
-            None // No ABI name provided and no cached contract available
-        }
     }
 
     /// Enforces address and ABI requirements based on script analysis.
@@ -717,10 +696,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_monitor_validation_success_bare_log_null_check() {
+        let contract_address = "0x0000000000000000000000000000000000000123".parse().unwrap();
+        let validator =
+            create_monitor_validator(&[], Some((contract_address, "erc20", erc20_abi_json())))
+                .await;
+
+        let monitor = create_test_monitor(
+            1,
+            Some("0x0000000000000000000000000000000000000123"),
+            Some("erc20"),
+            "log != () && log.name == \"Transfer\"",
+            vec![],
+        );
+        let result = validator.validate(&monitor);
+        assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
+    }
+
+    #[tokio::test]
+    async fn test_monitor_validation_success_bare_call_null_check() {
+        let contract_address = "0x0000000000000000000000000000000000000123".parse().unwrap();
+        let validator =
+            create_monitor_validator(&[], Some((contract_address, "erc20", erc20_abi_json())))
+                .await;
+
+        let monitor = create_test_monitor(
+            2,
+            Some("0x0000000000000000000000000000000000000123"),
+            Some("erc20"),
+            "decoded_call == ()",
+            vec![],
+        );
+        let result = validator.validate(&monitor);
+        assert!(result.is_ok(), "Expected Ok, got {:?}", result.err());
+    }
+
+    #[tokio::test]
     async fn test_monitor_validation_success_tx_monitor() {
         let validator = create_monitor_validator(&[], None).await;
         // Valid: tx monitor accesses tx, no address/ABI required
-        let monitor = create_test_monitor(2, None, None, "tx.value > 0", vec![]);
+        let monitor = create_test_monitor(2, None, None, "tx.value > parse_bigint(0)", vec![]);
         let result = validator.validate(&monitor);
         assert!(result.is_ok());
     }
@@ -733,11 +748,59 @@ mod tests {
             3,
             Some("0x0000000000000000000000000000000000000123"),
             None,
-            "tx.from == \"0x456\"",
+            "tx.from == address(\"0x0000000000000000000000000000000000000456\")",
             vec![],
         );
         let result = validator.validate(&monitor);
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_monitor_validation_failure_raw_string_address_operand() {
+        let validator = create_monitor_validator(&[], None).await;
+        let invalid_monitor = create_test_monitor(1, None, None, r#"tx.from == "0x456""#, vec![]);
+        let result = validator.validate(&invalid_monitor);
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                MonitorValidationError::ScriptError {
+                    error: RhaiScriptValidationError::OperandTypeMismatch { path, .. },
+                    ..
+                } if path == "tx.from"
+            ),
+            "{err:#}"
+        );
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("'tx.from' is an Address"), "{rendered}");
+        assert!(rendered.contains(r#"construct the operand with address("0x...")"#), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn test_monitor_validation_failure_integer_bigint_operand() {
+        let validator = create_monitor_validator(&[], None).await;
+        let invalid_monitor = create_test_monitor(1, None, None, "tx.value > 100", vec![]);
+        let result = validator.validate(&invalid_monitor);
+
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                MonitorValidationError::ScriptError {
+                    error: RhaiScriptValidationError::OperandTypeMismatch { path, .. },
+                    ..
+                } if path == "tx.value"
+            ),
+            "{err:#}"
+        );
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("'tx.value' is a BigInt"), "{rendered}");
+        assert!(rendered.contains("integer literal 100"), "{rendered}");
+        assert!(
+            rendered.contains("wrap the literal with parse_bigint(...) or to_bigint()"),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]
@@ -832,8 +895,13 @@ mod tests {
     async fn test_monitor_validation_failure_unknown_action() {
         let actions = vec![create_test_action("existing_action")];
         let validator = create_monitor_validator(&actions, None).await;
-        let invalid_monitor =
-            create_test_monitor(1, None, None, "tx.value > 0", vec!["unknown_action".to_string()]);
+        let invalid_monitor = create_test_monitor(
+            1,
+            None,
+            None,
+            "tx.value > parse_bigint(0)",
+            vec!["unknown_action".to_string()],
+        );
         let result = validator.validate(&invalid_monitor);
 
         assert!(result.is_err());
@@ -916,7 +984,7 @@ mod tests {
     async fn test_monitor_validation_success_no_log_access_no_abi_no_address() {
         let validator = create_monitor_validator(&[], None).await;
         // Valid: no log access, so no address/ABI required
-        let monitor = create_test_monitor(1, None, None, "tx.value > 100", vec![]);
+        let monitor = create_test_monitor(1, None, None, "tx.value > parse_bigint(100)", vec![]);
         assert!(validator.validate(&monitor).is_ok());
     }
 
@@ -1018,7 +1086,7 @@ mod tests {
         // Invalid: address is not a valid hex string, but no log data is accessed
         let invalid_addr = "not-a-valid-address";
         let invalid_monitor =
-            create_test_monitor(1, Some(invalid_addr), None, "tx.value > 0", vec![]);
+            create_test_monitor(1, Some(invalid_addr), None, "tx.value > parse_bigint(0)", vec![]);
         let result = validator.validate(&invalid_monitor);
 
         assert!(result.is_err());

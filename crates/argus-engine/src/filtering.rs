@@ -98,7 +98,6 @@ use argus_core::{
 };
 use argus_monitor::{ClassifiedMonitor, MonitorCapabilities, MonitorManager};
 use argus_rhai::{
-    RhaiCompilerError,
     conversions::build_transaction_map,
     create_engine, is_execution_timeout_error,
     proxies::{CallProxy, LogProxy},
@@ -112,14 +111,8 @@ use rhai::{AST, Engine, EvalAltResult, Map, Scope};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-/// Errors that can occur during Rhai script compilation or runtime execution.
 #[derive(Debug, Error)]
 pub enum RhaiError {
-    /// The script could not be compiled (syntax error, unknown identifier,
-    /// etc.).
-    #[error("Script compilation failed: {0}")]
-    CompilationError(#[from] RhaiCompilerError),
-
     /// The script produced a runtime error during evaluation.
     #[error("Script runtime error: {0}")]
     RuntimeError(Box<EvalAltResult>),
@@ -215,6 +208,8 @@ struct EvaluationContext<'a> {
     matches: Vec<MonitorMatch>,
     /// IDs of monitors that already produced a match in the log-aware pass.
     matched_monitor_ids: HashSet<i64>,
+    /// Monitor ids that timed out earlier in this item; not evaluated again within it.
+    timed_out_monitor_ids: HashSet<i64>,
     /// Lazily populated decoded calldata result. `None` means not yet
     /// attempted; `Some(None)` means decoding was attempted but failed
     /// (e.g. unknown selector).
@@ -245,6 +240,7 @@ impl<'a> EvaluationContext<'a> {
             tx_details_cache: None,
             matches: Vec::new(),
             matched_monitor_ids: HashSet::new(),
+            timed_out_monitor_ids: HashSet::new(),
             decoded_call_cache: None,
             decoded_call_json_cache: None,
             decoded_logs_cache: HashMap::new(),
@@ -359,6 +355,14 @@ impl<'a> EvaluationContext<'a> {
     fn mark_as_matched(&mut self, monitor_id: i64) {
         self.matched_monitor_ids.insert(monitor_id);
     }
+
+    fn has_timed_out(&self, monitor_id: i64) -> bool {
+        self.timed_out_monitor_ids.contains(&monitor_id)
+    }
+
+    fn mark_as_timed_out(&mut self, monitor_id: i64) {
+        self.timed_out_monitor_ids.insert(monitor_id);
+    }
 }
 
 impl RhaiFilteringEngine {
@@ -391,6 +395,9 @@ impl RhaiFilteringEngine {
     ///    [`AST`] is evaluated. A match creates action entries via
     ///    [`create_log_matches`](Self::create_log_matches) and marks the
     ///    monitor to prevent re-evaluation in the tx-only pass.
+    /// 4. Evaluation failures (`RuntimeError`, `ExecutionTimeout`) are
+    ///    isolated per monitor via [`Self::eval_isolated`]; once a monitor
+    ///    times out, its remaining logs in this item are skipped.
     ///
     /// A monitor can match **multiple logs** in one transaction (e.g. a global
     /// ERC20 monitor matching all Transfer events). Each matching log produces
@@ -414,6 +421,11 @@ impl RhaiFilteringEngine {
             let mut base_len = 0;
 
             for raw_log in &context.item.logs {
+                // Once this monitor timed out in this item, its remaining logs are skipped.
+                if context.has_timed_out(cm.monitor.id) {
+                    break;
+                }
+
                 // 1. O(1) Pre-Filter
                 if !filter_names.is_empty() {
                     match self.abi_service.peek_event_name(&raw_log.0) {
@@ -443,12 +455,10 @@ impl RhaiFilteringEngine {
                 // 4. Push and Rewind
                 scope.push("log", LogProxy(Some(decoded_log.clone())));
 
-                let is_match = self.eval_ast_bool_secure(ast, &mut scope)?;
-
-                // Rewind instantly removes `log` from the scope without dropping the `tx` map
-                scope.rewind(base_len);
-
-                if is_match {
+                if self
+                    .eval_isolated(&cm.monitor, ast, &mut scope, base_len, context)
+                    .unwrap_or(false)
+                {
                     self.create_log_matches(context, &cm.monitor, &decoded_log);
                 }
             }
@@ -468,10 +478,15 @@ impl RhaiFilteringEngine {
     /// `tx.value > 100 || log.name == "Transfer"`):
     ///
     /// - If the monitor matched a log → skip (already recorded in pass 1).
+    /// - If the monitor timed out in pass 1 → skip (recorded in
+    ///   [`EvaluationContext`]).
     /// - If no logs matched but the tx condition is true → create
     ///   `TransactionMatch`.
     /// - If both conditions were true → only the `LogMatch` from pass 1 is
     ///   kept.
+    ///
+    /// Evaluation failures are isolated per monitor via
+    /// [`Self::eval_isolated`].
     fn evaluate_tx_aware_monitors(
         &self,
         context: &mut EvaluationContext<'_>,
@@ -486,7 +501,7 @@ impl RhaiFilteringEngine {
         let base_len = scope.len();
 
         for cm in monitors {
-            if context.has_matched(cm.monitor.id) {
+            if context.has_matched(cm.monitor.id) || context.has_timed_out(cm.monitor.id) {
                 continue;
             }
 
@@ -498,10 +513,8 @@ impl RhaiFilteringEngine {
             scope.push("log", LogProxy(None));
             scope.push("decoded_call", CallProxy(decoded_call));
 
-            let is_match = self.eval_ast_bool_secure(ast, &mut scope)?;
-            scope.rewind(base_len);
-
-            if is_match {
+            if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len, context).unwrap_or(false)
+            {
                 self.create_tx_matches(context, &cm.monitor);
             }
         }
@@ -558,6 +571,42 @@ impl RhaiFilteringEngine {
                 .build(),
             );
         }
+    }
+
+    /// Keeps evaluation failures non-fatal: both failure kinds yield `None`,
+    /// and the scope is always rewound to `base_len` before classification.
+    fn eval_isolated(
+        &self,
+        monitor: &Monitor,
+        ast: &AST,
+        scope: &mut Scope<'_>,
+        base_len: usize,
+        context: &mut EvaluationContext<'_>,
+    ) -> Option<bool> {
+        let eval_result = self.eval_ast_bool_secure(ast, scope);
+        // Rewind removes per-evaluation variables pushed after base_len (log, plus decoded_call in pass 2) without dropping tx.
+        scope.rewind(base_len);
+
+        match eval_result {
+            Ok(is_match) => Some(is_match),
+            Err(err @ (RhaiError::RuntimeError(_) | RhaiError::ExecutionTimeout { .. })) => {
+                if matches!(&err, RhaiError::ExecutionTimeout { .. }) {
+                    context.mark_as_timed_out(monitor.id);
+                }
+                Self::log_evaluation_error(monitor, &err);
+                None
+            }
+        }
+    }
+
+    // TODO: quarantine deterministic failures and expose per-monitor error counts.
+    fn log_evaluation_error(monitor: &Monitor, error: &RhaiError) {
+        tracing::error!(
+            monitor_id = monitor.id,
+            monitor_name = %monitor.name,
+            error = %format!("{error:#}"),
+            "Monitor script evaluation failed; skipping this evaluation"
+        );
     }
 
     /// Evaluates a pre-compiled [`AST`] and expects a boolean result.
@@ -730,11 +779,22 @@ mod tests {
         monitors: Vec<Monitor>,
         abi_service: Arc<AbiService>,
     ) -> RhaiFilteringEngine {
+        setup_engine_and_manager_with_monitors(monitors, abi_service).0
+    }
+
+    /// Same as [`setup_engine_with_monitors`] but also returns the
+    /// [`MonitorManager`], for tests that assert on admission-level state
+    /// (e.g. `load().skipped`) before evaluating.
+    fn setup_engine_and_manager_with_monitors(
+        monitors: Vec<Monitor>,
+        abi_service: Arc<AbiService>,
+    ) -> (RhaiFilteringEngine, Arc<MonitorManager>) {
         let config = RhaiConfig::default();
         let compiler = Arc::new(RhaiCompiler::new(config.clone()));
         let monitor_manager =
             Arc::new(MonitorManager::new(monitors, Arc::clone(&compiler), abi_service.clone()));
-        RhaiFilteringEngine::new(abi_service, config, monitor_manager)
+        let engine = RhaiFilteringEngine::new(abi_service, config, Arc::clone(&monitor_manager));
+        (engine, monitor_manager)
     }
 
     #[test]
@@ -791,12 +851,13 @@ mod tests {
     }
 
     #[test]
-    fn test_evaluate_item_script_exceeding_execution_timeout() {
+    fn test_evaluate_item_execution_timeout_isolated() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
 
+        // Spin keys on tx.value: dormant under admission's numeric-1 sample, spins at runtime.
         let monitor = MonitorBuilder::new()
             .id(1)
-            .filter_script("let x = 0; while x >= 0 { x += 1; } x < 0")
+            .filter_script("let x = 0; while tx.value > parse_bigint(100) { x += 1; } x < 0")
             .actions(vec!["action1".to_string()])
             .build();
 
@@ -811,17 +872,131 @@ mod tests {
             Arc::new(MonitorManager::new(vec![monitor], compiler, abi_service.clone()));
         let engine = RhaiFilteringEngine::new(abi_service, config, monitor_manager);
 
-        let tx = TransactionBuilder::new().build();
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
         let item = CorrelatedBlockItem::new(tx, vec![], None);
 
         let start = Instant::now();
-        let result = engine.evaluate_item(&item);
+        let matches =
+            engine.evaluate_item(&item).expect("execution timeout is isolated per monitor");
 
-        assert!(matches!(
-            result,
-            Err(RhaiError::ExecutionTimeout { timeout }) if timeout == Duration::from_millis(100)
-        ));
+        assert!(matches.is_empty());
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn test_evaluate_item_execution_timeout_isolated_siblings_still_match() {
+        let abi_service = create_test_abi_service(&[]);
+
+        let healthy_before = MonitorBuilder::new()
+            .id(1)
+            .filter_script(r#"tx.value > parse_bigint("100")"#)
+            .actions(vec!["action_before".to_string()])
+            .build();
+        let spinning = MonitorBuilder::new()
+            .id(2)
+            .filter_script("let x = 0; while tx.value > parse_bigint(100) { x += 1; } x < 0")
+            .actions(vec!["spin_action".to_string()])
+            .build();
+        let healthy_after = MonitorBuilder::new()
+            .id(3)
+            .filter_script(r#"tx.value > parse_bigint("50")"#)
+            .actions(vec!["action_after".to_string()])
+            .build();
+
+        // Unlimited operations: the wall-clock deadline is the only bound.
+        let config = RhaiConfig {
+            max_operations: 0,
+            execution_timeout: Duration::from_millis(100),
+            ..RhaiConfig::default()
+        };
+        let compiler = Arc::new(RhaiCompiler::new(config.clone()));
+        let monitor_manager = Arc::new(MonitorManager::new(
+            vec![healthy_before, spinning, healthy_after],
+            compiler,
+            abi_service.clone(),
+        ));
+        let engine = RhaiFilteringEngine::new(abi_service, config, Arc::clone(&monitor_manager));
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let item = CorrelatedBlockItem::new(tx, vec![], None);
+
+        let matches = engine.evaluate_item(&item).expect(
+            "execution timeout is isolated per monitor; earlier and later siblings still match",
+        );
+        let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 3]);
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "the spinning monitor must reach evaluation, not admission skip"
+        );
+    }
+
+    #[test]
+    fn test_evaluate_item_execution_timeout_skips_remaining_logs_in_item() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let healthy = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer""#)
+            .actions(vec!["log_action".to_string()])
+            .build();
+        // tx.value stays dormant at admission (sample value 1) and log.name makes it log-aware.
+        let spinning = MonitorBuilder::new()
+            .id(2)
+            .filter_script(
+                "let x = 0; while tx.value > parse_bigint(100) { x += 1; } log.name == \"Transfer\" && x < 0",
+            )
+            .actions(vec!["spin_action".to_string()])
+            .build();
+
+        // Unlimited operations: the wall-clock deadline is the only bound.
+        let timeout = Duration::from_millis(100);
+        let config =
+            RhaiConfig { max_operations: 0, execution_timeout: timeout, ..RhaiConfig::default() };
+        let compiler = Arc::new(RhaiCompiler::new(config.clone()));
+        let monitor_manager =
+            Arc::new(MonitorManager::new(vec![healthy, spinning], compiler, abi_service.clone()));
+        let engine = RhaiFilteringEngine::new(abi_service, config, Arc::clone(&monitor_manager));
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "the spinner must pass admission so it really reaches evaluation"
+        );
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let logs: Vec<Log> = (0..4)
+            .map(|i| {
+                LogBuilder::new()
+                    .log_index(i)
+                    .address(CONTRACT_ADDRESS)
+                    .topics(vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC])
+                    .data(U256::from(1000).abi_encode().into())
+                    .build()
+            })
+            .collect();
+        let item = CorrelatedBlockItem::new(tx, logs, None);
+
+        let start = Instant::now();
+        let matches =
+            engine.evaluate_item(&item).expect("execution timeout is isolated per monitor");
+        let elapsed = start.elapsed();
+
+        assert!(matches.iter().all(|m| m.monitor_id != 2), "spinner must not produce matches");
+        let mut log_indexes: Vec<u64> = matches
+            .iter()
+            .filter_map(|m| match &m.match_data {
+                MatchData::Log { log_details, .. } => Some(log_details.log_index),
+                _ => None,
+            })
+            .collect();
+        log_indexes.sort_unstable();
+        assert_eq!(log_indexes, vec![0, 1, 2, 3], "all healthy log matches must survive");
+
+        assert!(elapsed >= timeout, "spinner must actually reach evaluation: {elapsed:?}");
+        assert!(elapsed < timeout * 3, "expected one timeout, took {elapsed:?}");
     }
 
     #[test]
@@ -917,6 +1092,221 @@ mod tests {
             &matches[0].match_data,
             MatchData::Log { log_details, .. } if log_details.name == "Transfer"
         ));
+    }
+
+    #[test]
+    fn test_evaluate_item_address_fields_match_checksummed_literals() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let from_param = Address::from_word(FROM_TOPIC);
+        let sender = from_param;
+        let from_param_lookalike = address!("a0b86a33e6ba3e10e4b86c8c5a3c6b2e6a2e8f1f");
+        let sender_lookalike = from_param_lookalike;
+
+        let healthy = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(&format!(
+                r#"tx.from == address("{}") && tx.from in [address("{}")] && log.address == address("{}") && log.params.from == address("{}")"#,
+                sender.to_checksum(None),
+                sender.to_checksum(None),
+                CONTRACT_ADDRESS.to_checksum(None),
+                from_param.to_checksum(None),
+            ))
+            .actions(vec!["action1".to_string()])
+            .build();
+        let wrong_tx_from = MonitorBuilder::new()
+            .id(2)
+            .filter_script(&format!(
+                r#"tx.from == address("{}")"#,
+                sender_lookalike.to_checksum(None)
+            ))
+            .actions(vec!["action2".to_string()])
+            .build();
+        let wrong_log_from = MonitorBuilder::new()
+            .id(3)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(&format!(
+                r#"log.name == "Transfer" && log.params.from == address("{}")"#,
+                from_param_lookalike.to_checksum(None)
+            ))
+            .actions(vec!["action3".to_string()])
+            .build();
+
+        let (engine, monitor_manager) = setup_engine_and_manager_with_monitors(
+            vec![healthy, wrong_tx_from, wrong_log_from],
+            abi_service,
+        );
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "all monitors must pass admission; a skipped monitor would fake a negative arm"
+        );
+
+        let tx = TransactionBuilder::new().from(sender).build();
+        let amount_data = U256::from(1000).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        let matches = engine.evaluate_item(&item).unwrap();
+        assert_eq!(matches.len(), 1, "only the healthy monitor matches");
+        assert_eq!(matches[0].monitor_id, 1);
+    }
+
+    #[test]
+    fn test_evaluate_item_log_runtime_error_isolated() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let healthy_before = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer""#)
+            .actions(vec!["log_action_before".to_string()])
+            .build();
+        // Admission's sample value (1) keeps the guard false; runtime value 1500 reaches the aliased mismatch.
+        let bad_monitor = MonitorBuilder::new()
+            .id(2)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(
+                r#"let threshold = 1000; log.params.value > parse_bigint(1000) && log.params.value > threshold"#,
+            )
+            .actions(vec!["bad_action".to_string()])
+            .build();
+        let healthy_after = MonitorBuilder::new()
+            .id(3)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer""#)
+            .actions(vec!["log_action_after".to_string()])
+            .build();
+        let healthy_tx_monitor = MonitorBuilder::new()
+            .id(4)
+            .filter_script(r#"tx.value > parse_bigint("100")"#)
+            .actions(vec!["tx_action".to_string()])
+            .build();
+
+        let (engine, monitor_manager) = setup_engine_and_manager_with_monitors(
+            vec![healthy_before, bad_monitor, healthy_after, healthy_tx_monitor],
+            abi_service,
+        );
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "aliased invalid operands must pass admission and fail at runtime instead"
+        );
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let item = CorrelatedBlockItem::new(tx, vec![log], None);
+
+        // Pass 2 must still run after the isolated pass-1 runtime error.
+        let matches =
+            engine.evaluate_item(&item).expect("script runtime errors are isolated per monitor");
+        let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn test_eval_ast_bool_secure_produces_real_operand_mismatch_errors() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+        let engine = setup_engine_with_monitors(vec![], abi_service.clone());
+
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let decoded_log = abi_service.decode_log(&log.0).expect("ERC20 Transfer log decodes");
+        let bigint_ast =
+            engine.engine.compile(r#"let threshold = 1000; log.params.value > threshold"#).unwrap();
+        let mut scope = Scope::new();
+        scope.push("log", LogProxy(Some(Arc::new(decoded_log))));
+
+        match engine.eval_ast_bool_secure(&bigint_ast, &mut scope) {
+            Err(RhaiError::RuntimeError(e)) => {
+                let rendered = format!("{e:#}");
+                assert!(rendered.contains("Cannot compare BigInt with int"), "{rendered}");
+                assert!(rendered.contains("parse_bigint"), "{rendered}");
+            }
+            other => panic!("expected real BigInt/int runtime error, got {other:?}"),
+        }
+
+        let tx = TransactionBuilder::new().build();
+        let address_ast = engine.engine.compile(r#"let raw = "0x456"; tx.from == raw"#).unwrap();
+        let mut scope = Scope::new();
+        scope.push_constant("tx", build_transaction_map(&tx, None));
+
+        match engine.eval_ast_bool_secure(&address_ast, &mut scope) {
+            Err(RhaiError::RuntimeError(e)) => {
+                let rendered = format!("{e:#}");
+                assert!(rendered.contains("Cannot compare Address with string"), "{rendered}");
+                assert!(rendered.contains(r#"address("0x...")"#), "{rendered}");
+            }
+            other => panic!("expected real Address/string runtime error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_evaluate_item_tx_runtime_error_isolated() {
+        let abi_service = create_test_abi_service(&[]);
+
+        let healthy_before = MonitorBuilder::new()
+            .id(1)
+            .filter_script(r#"tx.value > parse_bigint("100")"#)
+            .actions(vec!["action1".to_string()])
+            .build();
+        // Admission's sample value (1) keeps the guards false; runtime value 150 reaches the aliased mismatches.
+        let bad_monitor = MonitorBuilder::new()
+            .id(2)
+            .filter_script(r#"let raw = "0x456"; tx.value > parse_bigint(100) && tx.from == raw"#)
+            .actions(vec!["bad_action".to_string()])
+            .build();
+        let bad_membership = MonitorBuilder::new()
+            .id(3)
+            .filter_script(
+                r#"let watched = ["0x456"]; tx.value > parse_bigint(100) && tx.from in watched"#,
+            )
+            .actions(vec!["bad_membership_action".to_string()])
+            .build();
+        let healthy_after = MonitorBuilder::new()
+            .id(4)
+            .filter_script(r#"tx.value > parse_bigint("50")"#)
+            .actions(vec!["action3".to_string()])
+            .build();
+
+        let (engine, monitor_manager) = setup_engine_and_manager_with_monitors(
+            vec![healthy_before, bad_monitor, bad_membership, healthy_after],
+            abi_service,
+        );
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "aliased raw strings must pass admission and fail at runtime instead"
+        );
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let item = CorrelatedBlockItem::new(tx, vec![], None);
+
+        let matches =
+            engine.evaluate_item(&item).expect("script runtime errors are isolated per monitor");
+        let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 4]);
     }
 
     #[test]

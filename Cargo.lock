@@ -4632,18 +4632,18 @@ dependencies = [
 
 [[package]]
 name = "rhai-analyzer"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0afef4f023388874fd9a203813421118811c1e1d5b7c53e57a7672a673918be1"
+checksum = "baf9112440000821990d91fc222d10ee112178875f8307848b55048373ed2655"
 dependencies = [
  "rhai",
 ]
 
 [[package]]
 name = "rhai-bigint"
-version = "0.1.6"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8b882b3454c7b57f2477fc7524f38eec19153f2c52408a6a18e5be3228e6853"
+checksum = "a9ce08f0076c7db15ab79cd275f649526d5a6be0a8bf5aa8d833a18566eda61c"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -4652,9 +4652,9 @@ dependencies = [
 
 [[package]]
 name = "rhai-evm"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11c594e65c1a42716e2a883e09edaca64413d307dab255ee42e789391a7c8846"
+checksum = "d0aaa7ea2c5e8906306209ab0a87cddf57fc3d682a8c98b4708228679b71d5b9"
 dependencies = [
  "alloy-primitives",
  "num-bigint",

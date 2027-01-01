@@ -43,10 +43,8 @@ impl LogProxy {
 
     /// Gets the address of the contract that emitted the log.
     /// Returns the zero address if there is no decoded log.
-    fn get_address(&mut self) -> String {
-        self.0
-            .as_ref()
-            .map_or_else(|| Address::ZERO.to_string(), |log| log.log.address().to_checksum(None))
+    fn get_address(&mut self) -> Address {
+        self.0.as_ref().map_or(Address::ZERO, |log| log.log.address())
     }
 
     /// Gets the log index within the block.
@@ -88,11 +86,19 @@ pub fn register_proxies(engine: &mut rhai::Engine) {
     engine.register_get("address", LogProxy::get_address);
     engine.register_get("log_index", LogProxy::get_log_index);
     engine.register_get("params", LogProxy::get_params);
+    engine.register_fn("==", |log: &mut LogProxy, _: ()| log.0.is_none());
+    engine.register_fn("!=", |log: &mut LogProxy, _: ()| log.0.is_some());
+    engine.register_fn("==", |_: (), log: LogProxy| log.0.is_none());
+    engine.register_fn("!=", |_: (), log: LogProxy| log.0.is_some());
 
     // CallProxy
     engine.register_type::<CallProxy>();
     engine.register_get("name", CallProxy::get_name);
     engine.register_get("params", CallProxy::get_params);
+    engine.register_fn("==", |call: &mut CallProxy, _: ()| call.0.is_none());
+    engine.register_fn("!=", |call: &mut CallProxy, _: ()| call.0.is_some());
+    engine.register_fn("==", |_: (), call: CallProxy| call.0.is_none());
+    engine.register_fn("!=", |_: (), call: CallProxy| call.0.is_some());
 
     // ParamsProxy
     engine.register_type::<ParamsProxy>();
@@ -132,9 +138,12 @@ mod tests {
         let mut proxy = LogProxy(Some(Arc::new(log)));
 
         assert_eq!(proxy.get_name(), "Transfer");
-        assert_eq!(proxy.get_address(), address);
+        assert_eq!(proxy.get_address(), address.parse::<Address>().unwrap());
         assert_eq!(proxy.get_log_index(), 5);
         assert!(proxy.get_params().0.is_some());
+
+        let mut empty = LogProxy(None);
+        assert_eq!(empty.get_address(), Address::ZERO);
     }
 
     #[test]
@@ -144,5 +153,40 @@ mod tests {
 
         assert_eq!(proxy.get_name(), "approve");
         assert!(proxy.get_params().0.is_some());
+    }
+
+    fn eval_proxy_script(has_log: bool, has_call: bool, script: &str) -> bool {
+        let engine = crate::create_engine(argus_core::config::RhaiConfig::default());
+        let mut scope = rhai::Scope::new();
+        let log = has_log.then(|| {
+            Arc::new(DecodedLog {
+                name: "Transfer".to_string(),
+                params: vec![],
+                log: LogBuilder::new().build().into(),
+            })
+        });
+        scope.push("log", LogProxy(log));
+        let call = has_call
+            .then(|| Arc::new(DecodedCall { name: "transfer".to_string(), params: vec![] }));
+        scope.push("decoded_call", CallProxy(call));
+        engine.eval_with_scope::<bool>(&mut scope, script).unwrap()
+    }
+
+    #[test]
+    fn test_proxy_unit_equality_in_real_engine() {
+        for has in [true, false] {
+            for (script, expected) in [
+                ("log == ()", !has),
+                ("() == log", !has),
+                ("log != ()", has),
+                ("() != log", has),
+                ("decoded_call == ()", !has),
+                ("() == decoded_call", !has),
+                ("decoded_call != ()", has),
+                ("() != decoded_call", has),
+            ] {
+                assert_eq!(eval_proxy_script(has, has, script), expected, "script: {script}");
+            }
+        }
     }
 }

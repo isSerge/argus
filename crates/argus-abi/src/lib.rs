@@ -496,6 +496,18 @@ impl AbiService {
         self.named_abis.get(abi_name).map(|entry| Arc::clone(&entry))
     }
 
+    /// Global addresses are filtered by the caller, not here.
+    pub fn get_monitor_abi(
+        &self,
+        abi_name: Option<&str>,
+        address: Option<Address>,
+    ) -> Option<Arc<JsonAbi>> {
+        if let Some(name) = abi_name {
+            return self.get_abi_by_name(name);
+        }
+        address.and_then(|a| self.get_abi(a)).map(|cached| Arc::clone(&cached.abi))
+    }
+
     /// Checks if a global ABI with the given name has been added to the
     /// service.
     pub fn has_global_abi(&self, abi_name: &str) -> bool {
@@ -867,6 +879,26 @@ mod tests {
         // Test with a non-existent ABI name
         let non_existent_abi = service.get_abi_by_name("nonexistent");
         assert!(non_existent_abi.is_none());
+    }
+
+    #[test]
+    fn test_get_monitor_abi_name_precedence_and_address_fallback() {
+        let service = create_test_abi_service(&[
+            ("named", r#"[{"type":"event","name":"NamedEvent","inputs":[],"anonymous":false}]"#),
+            ("linked", r#"[{"type":"event","name":"LinkedEvent","inputs":[],"anonymous":false}]"#),
+        ]);
+        let contract = address!("0000000000000000000000000000000000000001");
+        service.link_abi(contract, "linked").unwrap();
+
+        let named = service.get_monitor_abi(Some("named"), Some(contract)).unwrap();
+        assert!(named.events.contains_key("NamedEvent"));
+
+        let linked = service.get_monitor_abi(None, Some(contract)).unwrap();
+        assert!(linked.events.contains_key("LinkedEvent"));
+
+        assert!(service.get_monitor_abi(None, None).is_none());
+        assert!(service.get_monitor_abi(Some("missing"), None).is_none());
+        assert!(service.get_monitor_abi(Some("missing"), Some(contract)).is_none());
     }
 
     #[test]

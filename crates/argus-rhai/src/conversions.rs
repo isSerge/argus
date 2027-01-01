@@ -23,7 +23,7 @@ use rhai_evm::{i256_to_bigint_dynamic, u256_to_bigint_dynamic};
 /// type consistency within Rhai scripts, preventing comparison errors.
 pub fn dyn_sol_value_to_rhai(value: &DynSolValue) -> Dynamic {
     match value {
-        DynSolValue::Address(a) => a.to_checksum(None).into(),
+        DynSolValue::Address(a) => Dynamic::from(*a),
         DynSolValue::Bool(b) => (*b).into(),
         DynSolValue::Bytes(b) => format!("0x{}", hex::encode(b)).into(),
         DynSolValue::FixedBytes(fb, _) => format!("0x{}", hex::encode(fb)).into(),
@@ -96,10 +96,10 @@ pub fn build_transaction_map(
     let mut map = Map::new();
 
     if let Some(to) = transaction.to() {
-        map.insert(KEY_TX_TO.into(), to.to_checksum(None).into());
+        map.insert(KEY_TX_TO.into(), Dynamic::from(to));
     }
 
-    map.insert(KEY_TX_FROM.into(), transaction.from().to_checksum(None).into());
+    map.insert(KEY_TX_FROM.into(), Dynamic::from(transaction.from()));
     map.insert(KEY_TX_HASH.into(), transaction.hash().to_string().into());
 
     // --- Selective Conversion ---
@@ -162,7 +162,7 @@ pub fn build_transaction_map(
 /// --- Log Fields (static) ---
 const KEY_LOG_NAME: &str = "name";
 const KEY_LOG_PARAMS: &str = "params";
-const KEY_LOG_ADDRESS: &str = "address";
+pub(crate) const KEY_LOG_ADDRESS: &str = "address";
 const KEY_LOG_INDEX: &str = "log_index";
 const KEY_LOG_BLOCK_NUMBER: &str = "block_number";
 const KEY_LOG_TRANSACTION_HASH: &str = "transaction_hash";
@@ -191,7 +191,7 @@ pub fn build_log_map(log: &DecodedLog, params_map: Map) -> Map {
     let mut log_map = Map::new();
     log_map.insert(KEY_LOG_NAME.into(), log.name.clone().into());
     log_map.insert(KEY_LOG_PARAMS.into(), params_map.into());
-    log_map.insert(KEY_LOG_ADDRESS.into(), log.log.address().to_checksum(None).into());
+    log_map.insert(KEY_LOG_ADDRESS.into(), Dynamic::from(log.log.address()));
 
     // Bounded u64 values become i64
     if let Some(block_number) = log.log.block_number {
@@ -263,7 +263,7 @@ mod tests {
         // Address
         let addr = Address::repeat_byte(0x11);
         let result = dyn_sol_value_to_rhai(&DynSolValue::Address(addr));
-        assert_eq!(result.cast::<String>(), "0x1111111111111111111111111111111111111111");
+        assert_eq!(result.cast::<Address>(), addr);
 
         // Bool
         let result = dyn_sol_value_to_rhai(&DynSolValue::Bool(true));
@@ -344,8 +344,8 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert_eq!(result.get("value").unwrap().clone().cast::<BigInt>(), BigInt::from(150));
         assert_eq!(
-            result.get("sender").unwrap().clone().cast::<String>(),
-            "0x1111111111111111111111111111111111111111"
+            result.get("sender").unwrap().clone().cast::<Address>(),
+            address!("1111111111111111111111111111111111111111")
         );
     }
 
@@ -365,10 +365,7 @@ mod tests {
         assert_eq!(result.get("name").unwrap().clone().cast::<String>(), "transfer");
         let params_map = result.get("params").unwrap().clone().cast::<Map>();
         assert_eq!(params_map.len(), 2, "Expected 2 parameters in params map: to and amount");
-        assert_eq!(
-            params_map.get("to").unwrap().clone().cast::<String>(),
-            "0x2222222222222222222222222222222222222222"
-        );
+        assert_eq!(params_map.get("to").unwrap().clone().cast::<Address>(), to_address);
         assert_eq!(params_map.get("amount").unwrap().clone().cast::<BigInt>(), BigInt::from(500));
     }
 
@@ -421,7 +418,9 @@ mod tests {
     /// fields are i64.
     #[test]
     fn test_build_transaction_map_hybrid_types_comprehensive() {
+        let to_addr = address!("3333333333333333333333333333333333333333");
         let tx = TransactionBuilder::new()
+            .to(Some(to_addr))
             .value(U256::from(1000)) // Small value that could have been i64
             .gas_limit(21000)
             .nonce(5)
@@ -437,6 +436,11 @@ mod tests {
             .build();
 
         let map = build_transaction_map(&tx, Some(&receipt));
+
+        // `cast::<Address>` pins that the Dynamic holds `Address`, not
+        // `FixedBytes<20>` or `String`.
+        assert_eq!(map.get("from").unwrap().clone().cast::<Address>(), tx.from());
+        assert_eq!(map.get("to").unwrap().clone().cast::<Address>(), to_addr);
 
         // --- Assert BigInt types for potentially large values ---
         let value = map.get("value").unwrap().clone();
@@ -535,10 +539,7 @@ mod tests {
         let map = build_log_map(&decoded_log, params_map);
 
         assert_eq!(map.get("name").unwrap().clone().cast::<String>(), "Transfer");
-        assert_eq!(
-            map.get("address").unwrap().clone().cast::<String>(),
-            log_address.to_checksum(None)
-        );
+        assert_eq!(map.get("address").unwrap().clone().cast::<Address>(), log_address);
         assert_eq!(map.get("block_number").unwrap().clone().cast::<i64>(), 100);
         assert_eq!(
             map.get("transaction_hash").unwrap().clone().cast::<String>(),

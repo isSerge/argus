@@ -316,10 +316,10 @@ fn sample_value(ty: &str) -> Option<DynSolValue> {
                 "bytes" if (1..=32).contains(&size) => {
                     Some(DynSolValue::FixedBytes(B256::ZERO, size))
                 }
-                "uint" if size % 8 == 0 && (8..=256).contains(&size) => {
+                "uint" if size.is_multiple_of(8) && (8..=256).contains(&size) => {
                     Some(DynSolValue::Uint(U256::from(1), size))
                 }
-                "int" if size % 8 == 0 && (8..=256).contains(&size) => {
+                "int" if size.is_multiple_of(8) && (8..=256).contains(&size) => {
                     Some(DynSolValue::Int(I256::try_from(1).unwrap(), size))
                 }
                 _ => None,

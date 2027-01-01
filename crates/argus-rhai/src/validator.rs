@@ -857,6 +857,9 @@ mod tests {
             assert!(rendered.contains(&format!("'{path}' is {kind}")), "{script} => {rendered}");
             assert!(rendered.contains(actual), "{script} => {rendered}");
             assert!(rendered.contains(advice), "{script} => {rendered}");
+            if kind == "a BigInt" && actual.starts_with("raw string") {
+                assert!(!rendered.contains("to_bigint()"), "{script} => {rendered}");
+            }
         }
     }
 

@@ -22,6 +22,10 @@ const ADDRESS_ADVICE: &str = r#"construct the operand with address("0x...")"#;
 const ADDRESS_ELEMENT_ADVICE: &str = r#"construct array elements with address("0x...")"#;
 const BIGINT_ADVICE: &str = "wrap the literal with parse_bigint(...) or to_bigint()";
 const BIGINT_ELEMENT_ADVICE: &str = "wrap array elements with parse_bigint(...) or to_bigint()";
+// rhai-bigint 0.1.9 supports to_bigint() only for INT/FLOAT, so string
+// literals must not be advised to use it.
+const BIGINT_STRING_ADVICE: &str = "wrap the literal with parse_bigint(...)";
+const BIGINT_STRING_ELEMENT_ADVICE: &str = "wrap array elements with parse_bigint(...)";
 
 const LOG_PARAM_PREFIX: &str = "log.params.";
 const CALL_PARAM_PREFIX: &str = "decoded_call.params.";
@@ -177,11 +181,13 @@ fn mismatch(
         (LiteralValue::Float(value), false) => format!("float literal {value}"),
         (LiteralValue::Float(value), true) => format!("float element {value}"),
     };
-    let advice = match (kind, element) {
-        (OperandKind::Address, false) => ADDRESS_ADVICE,
-        (OperandKind::Address, true) => ADDRESS_ELEMENT_ADVICE,
-        (OperandKind::BigInt, false) => BIGINT_ADVICE,
-        (OperandKind::BigInt, true) => BIGINT_ELEMENT_ADVICE,
+    let advice = match (kind, literal, element) {
+        (OperandKind::Address, _, false) => ADDRESS_ADVICE,
+        (OperandKind::Address, _, true) => ADDRESS_ELEMENT_ADVICE,
+        (OperandKind::BigInt, LiteralValue::String(_), false) => BIGINT_STRING_ADVICE,
+        (OperandKind::BigInt, LiteralValue::String(_), true) => BIGINT_STRING_ELEMENT_ADVICE,
+        (OperandKind::BigInt, _, false) => BIGINT_ADVICE,
+        (OperandKind::BigInt, _, true) => BIGINT_ELEMENT_ADVICE,
     };
     RhaiScriptValidationError::OperandTypeMismatch {
         path: path.to_string(),

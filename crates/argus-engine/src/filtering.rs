@@ -591,7 +591,7 @@ impl RhaiFilteringEngine {
         context: &mut EvaluationContext<'_>,
     ) -> Result<Option<bool>, RhaiError> {
         let eval_result = self.eval_ast_bool_secure(ast, scope);
-        // Rewind instantly removes `log` from the scope without dropping the `tx` map
+        // Rewind removes per-evaluation variables pushed after base_len (log, plus decoded_call in pass 2) without dropping tx.
         scope.rewind(base_len);
 
         match eval_result {

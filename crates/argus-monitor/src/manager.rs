@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use alloy::{json_abi::JsonAbi, primitives::Address};
+use alloy::primitives::Address;
 use arc_swap::{ArcSwap, Guard};
 use argus_abi::AbiService;
 use argus_core::{
@@ -162,8 +162,13 @@ impl MonitorManager {
             .into_iter()
             .filter_map(|monitor| match compiler.analyze_script(&monitor.filter_script) {
                 Ok(analysis) => {
-                    let abi = Self::resolve_monitor_abi(&monitor, abi_service);
-                    match validator.validate_operand_types(&analysis, abi.as_deref()) {
+                    let address = monitor
+                        .address
+                        .as_deref()
+                        .filter(|a| !is_global_address(a))
+                        .and_then(|a| a.parse::<Address>().ok());
+                    let abi = abi_service.get_monitor_abi(monitor.abi_name.as_deref(), address);
+                    match validator.validate_for_startup(&analysis, abi.as_deref()) {
                         Ok(()) => Some(ClassifiedMonitor::new(monitor, analysis)),
                         Err(error) => {
                             skipped.push(monitor.id);
@@ -240,20 +245,6 @@ impl MonitorManager {
             interest_registry,
             has_transaction_only_monitors,
         }
-    }
-
-    /// Resolves the monitor ABI for operand validation.
-    fn resolve_monitor_abi(monitor: &Monitor, abi_service: &AbiService) -> Option<Arc<JsonAbi>> {
-        if let Some(name) = monitor.abi_name.as_deref() {
-            return abi_service.get_abi_by_name(name);
-        }
-        monitor
-            .address
-            .as_deref()
-            .filter(|a| !is_global_address(a))
-            .and_then(|a| a.parse::<Address>().ok())
-            .and_then(|a| abi_service.get_abi(a))
-            .map(|cached| Arc::clone(&cached.abi))
     }
 
     fn build_interest_registry(
@@ -461,6 +452,55 @@ mod tests {
         assert_eq!(snapshot.skipped, vec![1, 3]);
         assert!(snapshot.monitors_by_id.contains_key(&2));
         assert!(snapshot.monitors_by_id.contains_key(&4));
+    }
+
+    #[test]
+    fn test_organize_assets_resolves_linked_address_abi() {
+        let (compiler, abi_service) = setup();
+        let contract = address!("0000000000000000000000000000000000000001");
+        abi_service.link_abi(contract, "erc20").unwrap();
+
+        let monitors = vec![
+            MonitorBuilder::new()
+                .id(1)
+                .address(&contract.to_string())
+                .filter_script(r#"log.name == "Transfer" && log.params.value > 1000"#)
+                .build(),
+            MonitorBuilder::new()
+                .id(2)
+                .address(&contract.to_string())
+                .filter_script(r#"log.name == "Transfer" && log.params.value > parse_bigint(1000)"#)
+                .build(),
+            MonitorBuilder::new()
+                .id(3)
+                .address("all")
+                .filter_script(r#"log.name == "Transfer" && log.params.value > parse_bigint(1000)"#)
+                .build(),
+        ];
+
+        let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
+
+        assert_eq!(snapshot.skipped, vec![1, 3]);
+        assert!(snapshot.monitors_by_id.contains_key(&2));
+    }
+
+    #[test]
+    fn test_organize_assets_skips_scripts_failing_api_gate() {
+        let (compiler, abi_service) = setup();
+
+        let monitors = vec![
+            MonitorBuilder::new().id(1).filter_script("tx.foo == parse_bigint(1)").build(),
+            MonitorBuilder::new()
+                .id(2)
+                .filter_script("tx.value > parse_bigint(0); tx.value")
+                .build(),
+            MonitorBuilder::new().id(3).filter_script("tx.value > parse_bigint(100)").build(),
+        ];
+
+        let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
+
+        assert_eq!(snapshot.skipped, vec![1, 2]);
+        assert!(snapshot.monitors_by_id.contains_key(&3));
     }
 
     #[test]

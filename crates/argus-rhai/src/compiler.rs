@@ -2,7 +2,7 @@
 //! Compiles Rhai scripts into an intermediate representation (AST), performs
 //! analysis and stores them in local cache.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use argus_core::config::RhaiConfig;
 use dashmap::DashMap;
@@ -50,6 +50,7 @@ type ScriptHash = [u8; 32];
 pub struct RhaiCompiler {
     /// The Rhai engine used for compiling scripts.
     pub engine: Arc<Engine>,
+    pub(crate) execution_timeout: Duration,
     /// A cache that stores the analysis results of scripts.
     cache: DashMap<ScriptHash, ScriptAnalysis>,
 }
@@ -65,9 +66,10 @@ pub enum RhaiCompilerError {
 impl RhaiCompiler {
     /// Creates a new instance of the Rhai compiler.
     pub fn new(rhai_config: RhaiConfig) -> Self {
+        let execution_timeout = rhai_config.execution_timeout;
         let engine = create_engine(rhai_config);
 
-        RhaiCompiler { engine: Arc::new(engine), cache: DashMap::new() }
+        RhaiCompiler { engine: Arc::new(engine), execution_timeout, cache: DashMap::new() }
     }
 
     /// A helper function to compute the hash of a script.

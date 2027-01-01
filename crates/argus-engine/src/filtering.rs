@@ -837,9 +837,10 @@ mod tests {
     fn test_evaluate_item_execution_timeout_isolated() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
 
+        // Spin keys on tx.value: dormant under validate_for_startup's empty-tx evaluation, spins at runtime.
         let monitor = MonitorBuilder::new()
             .id(1)
-            .filter_script("let x = 0; while x >= 0 { x += 1; } x < 0")
+            .filter_script("let x = 0; while tx.value > parse_bigint(0) { x += 1; } x < 0")
             .actions(vec!["action1".to_string()])
             .build();
 
@@ -854,7 +855,7 @@ mod tests {
             Arc::new(MonitorManager::new(vec![monitor], compiler, abi_service.clone()));
         let engine = RhaiFilteringEngine::new(abi_service, config, monitor_manager);
 
-        let tx = TransactionBuilder::new().build();
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
         let item = CorrelatedBlockItem::new(tx, vec![], None);
 
         let start = Instant::now();
@@ -876,7 +877,7 @@ mod tests {
             .build();
         let spinning = MonitorBuilder::new()
             .id(2)
-            .filter_script("let x = 0; while x >= 0 { x += 1; } x < 0")
+            .filter_script("let x = 0; while tx.value > parse_bigint(0) { x += 1; } x < 0")
             .actions(vec!["spin_action".to_string()])
             .build();
         let healthy_after = MonitorBuilder::new()

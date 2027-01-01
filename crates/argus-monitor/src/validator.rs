@@ -187,8 +187,8 @@ impl MonitorValidator {
         let (parsed_address, is_global_log_monitor) =
             self.address_validator.parse_and_validate(monitor)?;
 
-        // Retrieve ABI if available
-        let abi_json = self.get_monitor_abi_json(monitor, parsed_address);
+        let abi_json =
+            self.abi_service.get_monitor_abi(monitor.abi_name.as_deref(), parsed_address);
 
         // Validate the script
         let script_validation_result = self.validate_script(monitor, abi_json.as_deref())?;
@@ -239,27 +239,6 @@ impl MonitorValidator {
         self.script_validator.validate_script(&monitor.filter_script, abi).map_err(|e| {
             MonitorValidationError::ScriptError { monitor_name: monitor.name.clone(), error: e }
         })
-    }
-
-    /// Gets the ABI JSON for the monitor based on its configuration.
-    /// Returns Some if an ABI name is provided, or if a contract address is
-    /// provided and a cached contract exists for that address.
-    fn get_monitor_abi_json(
-        &self,
-        monitor: &MonitorConfig,
-        parsed_address: Option<Address>,
-    ) -> Option<Arc<JsonAbi>> {
-        if let Some(abi_name) = &monitor.abi_name {
-            // If an ABI name is provided, always use get_abi_by_name
-            // This works for both contract-specific and global monitors
-            self.abi_service.get_abi_by_name(abi_name)
-        } else if let Some(address) = parsed_address {
-            // For contract-specific monitors without explicit ABI name,
-            // try to get a cached contract by address
-            self.abi_service.get_abi(address).map(|c| c.abi.clone())
-        } else {
-            None // No ABI name provided and no cached contract available
-        }
     }
 
     /// Enforces address and ABI requirements based on script analysis.

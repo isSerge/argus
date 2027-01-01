@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use super::{
     RhaiCompiler, RhaiCompilerError, ScriptAnalysis, get_valid_log_rhai_paths,
-    get_valid_receipt_rhai_paths, get_valid_tx_rhai_paths,
+    get_valid_receipt_rhai_paths, get_valid_tx_rhai_paths, start_timeout,
 };
 use crate::conversions::get_valid_decoded_call_rhai_paths;
 use crate::proxies::{CallProxy, LogProxy};
@@ -88,6 +88,15 @@ impl RhaiScriptValidator {
 
         // Validate AST analysis
         self.validate_analysis(ast_analysis, abi)
+    }
+
+    /// Same gates as API admission ([`Self::validate_script`]), for a pre-analyzed script.
+    pub fn validate_for_startup(
+        &self,
+        analysis: &ScriptAnalysis,
+        abi: Option<&JsonAbi>,
+    ) -> Result<(), RhaiScriptValidationError> {
+        self.validate_analysis(analysis.clone(), abi).map(|_| ())
     }
 
     /// Validates the AST analysis against allowed fields and ABI.
@@ -203,6 +212,8 @@ impl RhaiScriptValidator {
             scope.push("decoded_call", CallProxy(None));
         }
 
+        // Admission evaluates the whole script; this deadline is what bounds non-terminating scripts.
+        let _deadline = start_timeout(self.compiler.execution_timeout);
         let value = self
             .compiler
             .engine
@@ -221,6 +232,8 @@ impl RhaiScriptValidator {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use argus_abi::erc20_abi_json;
     use argus_core::config::RhaiConfig;
 
@@ -490,6 +503,27 @@ mod tests {
         assert!(result.ast_analysis.accessed_variables.contains("x"));
         assert!(!result.requires_receipt);
         assert!(!result.ast_analysis.accesses_log_variable);
+    }
+
+    /// max_operations=0 makes the wall-clock deadline the only evaluation bound.
+    #[test]
+    fn test_validate_script_non_terminating_script_times_out() {
+        let compiler = Arc::new(RhaiCompiler::new(RhaiConfig {
+            max_operations: 0,
+            execution_timeout: Duration::from_millis(100),
+            ..RhaiConfig::default()
+        }));
+        let validator = RhaiScriptValidator::new(compiler);
+
+        let script = "let x = 0; while x >= 0 { x += 1; } x < 0";
+        let start = Instant::now();
+        let err = validator.validate_script(script, None).unwrap_err();
+
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(
+            matches!(err, RhaiScriptValidationError::RhaiEvaluationError(_)),
+            "Expected RhaiEvaluationError, got {err:#}"
+        );
     }
 
     fn assert_operand_mismatch(script: &str, path: &str, expected: &str) {

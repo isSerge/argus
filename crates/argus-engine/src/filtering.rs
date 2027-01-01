@@ -862,10 +862,10 @@ mod tests {
     fn test_evaluate_item_execution_timeout_isolated() {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
 
-        // Spin keys on tx.value: dormant under validate_for_startup's empty-tx evaluation, spins at runtime.
+        // Spin keys on tx.value: dormant under admission's numeric-1 sample, spins at runtime.
         let monitor = MonitorBuilder::new()
             .id(1)
-            .filter_script("let x = 0; while tx.value > parse_bigint(0) { x += 1; } x < 0")
+            .filter_script("let x = 0; while tx.value > parse_bigint(100) { x += 1; } x < 0")
             .actions(vec!["action1".to_string()])
             .build();
 
@@ -902,7 +902,7 @@ mod tests {
             .build();
         let spinning = MonitorBuilder::new()
             .id(2)
-            .filter_script("let x = 0; while tx.value > parse_bigint(0) { x += 1; } x < 0")
+            .filter_script("let x = 0; while tx.value > parse_bigint(100) { x += 1; } x < 0")
             .actions(vec!["spin_action".to_string()])
             .build();
         let healthy_after = MonitorBuilder::new()
@@ -952,11 +952,11 @@ mod tests {
             .filter_script(r#"log.name == "Transfer""#)
             .actions(vec!["log_action".to_string()])
             .build();
-        // tx.value keeps it dormant at admission and log.name makes it log-aware.
+        // tx.value stays dormant at admission (sample value 1) and log.name makes it log-aware.
         let spinning = MonitorBuilder::new()
             .id(2)
             .filter_script(
-                "let x = 0; while tx.value > parse_bigint(0) { x += 1; } log.name == \"Transfer\" && x < 0",
+                "let x = 0; while tx.value > parse_bigint(100) { x += 1; } log.name == \"Transfer\" && x < 0",
             )
             .actions(vec!["spin_action".to_string()])
             .build();
@@ -1179,13 +1179,13 @@ mod tests {
             .filter_script(r#"log.name == "Transfer""#)
             .actions(vec!["log_action_before".to_string()])
             .build();
-        // The alias bypasses admission checks so evaluation reaches the runtime error.
+        // Admission's sample value (1) keeps the guard false; runtime value 1500 reaches the aliased mismatch.
         let bad_monitor = MonitorBuilder::new()
             .id(2)
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
             .filter_script(
-                r#"let threshold = 1000; log.name == "Transfer" && log.params.value > threshold"#,
+                r#"let threshold = 1000; log.params.value > parse_bigint(1000) && log.params.value > threshold"#,
             )
             .actions(vec!["bad_action".to_string()])
             .build();
@@ -1279,15 +1279,17 @@ mod tests {
             .filter_script(r#"tx.value > parse_bigint("100")"#)
             .actions(vec!["action1".to_string()])
             .build();
-        // The alias bypasses admission checks so evaluation reaches the runtime error.
+        // Admission's sample value (1) keeps the guards false; runtime value 150 reaches the aliased mismatches.
         let bad_monitor = MonitorBuilder::new()
             .id(2)
-            .filter_script(r#"let raw = "0x456"; tx.from == raw"#)
+            .filter_script(r#"let raw = "0x456"; tx.value > parse_bigint(100) && tx.from == raw"#)
             .actions(vec!["bad_action".to_string()])
             .build();
         let bad_membership = MonitorBuilder::new()
             .id(3)
-            .filter_script(r#"let watched = ["0x456"]; tx.from in watched"#)
+            .filter_script(
+                r#"let watched = ["0x456"]; tx.value > parse_bigint(100) && tx.from in watched"#,
+            )
             .actions(vec!["bad_membership_action".to_string()])
             .build();
         let healthy_after = MonitorBuilder::new()

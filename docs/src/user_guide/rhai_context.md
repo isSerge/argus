@@ -80,8 +80,7 @@ Address fields are an `Address` type. Wrap address literals in `address("0x…")
 case-insensitive, and malformed input raises an error. Comparing an `Address` directly against a
 raw string (including through `in`/`contains` over string arrays) is a type mismatch, never a
 silent `false`: direct literal mismatches are rejected during API validation and startup/reload;
-alias/dynamic mismatches that admission cannot prove are isolated to the failing monitor/item
-during evaluation.
+data-dependent evaluation failures are isolated to the failing monitor/item.
 
 For more practical examples of using `tx` and `log` data in Rhai scripts, refer to the [Example Gallery](../examples/gallery.md).
 

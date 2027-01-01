@@ -1,14 +1,22 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashMap, collections::HashSet, sync::Arc};
 
-use alloy::json_abi::JsonAbi;
-use alloy::primitives::AddressError;
+use alloy::{
+    dyn_abi::DynSolValue,
+    json_abi::JsonAbi,
+    primitives::{Address, AddressError, B256, I256, U256},
+    rpc::types::Log,
+};
+use argus_abi::{DecodedCall, DecodedLog};
+use argus_core::models::transaction::KEY_TX_GAS_PRICE;
+use argus_core::models::transaction_builder::TransactionBuilder;
+use rhai_evm::u256_to_bigint_dynamic;
 use thiserror::Error;
 
 use super::{
     RhaiCompiler, RhaiCompilerError, ScriptAnalysis, get_valid_log_rhai_paths,
     get_valid_receipt_rhai_paths, get_valid_tx_rhai_paths, start_timeout,
 };
-use crate::conversions::get_valid_decoded_call_rhai_paths;
+use crate::conversions::{build_transaction_map, get_valid_decoded_call_rhai_paths};
 use crate::proxies::{CallProxy, LogProxy};
 
 #[derive(Clone)]
@@ -171,7 +179,7 @@ impl RhaiScriptValidator {
         self.validate_operand_types(&ast_analysis, abi)?;
 
         // Check if return type is boolean
-        self.validate_return_type(&ast_analysis)?;
+        self.validate_return_type(&ast_analysis, abi)?;
 
         // Determine if receipt data is required
         let valid_receipt_fields = get_valid_receipt_rhai_paths();
@@ -192,24 +200,25 @@ impl RhaiScriptValidator {
         super::operand_types::validate(&ast_analysis.operand_analysis, abi)
     }
 
-    /// Validates that the script returns a boolean value.
+    /// Validates that the script returns a boolean value against producer-typed samples.
     fn validate_return_type(
         &self,
         ast_analysis: &ScriptAnalysis,
+        abi: Option<&JsonAbi>,
     ) -> Result<(), RhaiScriptValidationError> {
         // Create dummy scope
         let mut scope = rhai::Scope::new();
 
         // Check if 'tx' object is needed
         if ast_analysis.accessed_variables.iter().any(|v| v.starts_with("tx.")) {
-            scope.push("tx", rhai::Map::new());
+            scope.push("tx", sample_tx_map());
         }
         // Validation mirrors production's proxy-bound roots (argus-engine/src/filtering.rs).
         if ast_analysis.accesses_log_variable {
-            scope.push("log", LogProxy(None));
+            scope.push("log", LogProxy(abi.map(|a| Arc::new(sample_log(a)))));
         }
         if ast_analysis.accesses_call_variable {
-            scope.push("decoded_call", CallProxy(None));
+            scope.push("decoded_call", CallProxy(abi.map(|a| Arc::new(sample_call(a)))));
         }
 
         // Admission evaluates the whole script; this deadline is what bounds non-terminating scripts.
@@ -227,6 +236,96 @@ impl RhaiScriptValidator {
                 value.type_name()
             )))
         }
+    }
+}
+
+fn sample_tx_map() -> rhai::Map {
+    let mut map = build_transaction_map(
+        &TransactionBuilder::new()
+            .to(Some(Address::ZERO))
+            .value(U256::from(1))
+            .max_fee_per_gas(U256::from(1))
+            .max_priority_fee_per_gas(U256::from(1))
+            .build(),
+        None,
+    );
+    map.insert(KEY_TX_GAS_PRICE.into(), u256_to_bigint_dynamic(U256::from(1)));
+    map
+}
+
+fn sample_log(abi: &JsonAbi) -> DecodedLog {
+    DecodedLog {
+        log: Log::default(),
+        name: abi.events.values().flatten().map(|e| e.name.clone()).next().unwrap_or_default(),
+        params: unambiguous_sample_params(
+            abi.events
+                .values()
+                .flatten()
+                .flat_map(|e| &e.inputs)
+                .map(|p| (p.name.as_str(), p.ty.as_str())),
+        ),
+    }
+}
+
+fn sample_call(abi: &JsonAbi) -> DecodedCall {
+    DecodedCall {
+        name: abi.functions.values().flatten().map(|f| f.name.clone()).next().unwrap_or_default(),
+        params: unambiguous_sample_params(
+            abi.functions
+                .values()
+                .flatten()
+                .flat_map(|f| &f.inputs)
+                .map(|p| (p.name.as_str(), p.ty.as_str())),
+        ),
+    }
+}
+
+/// Returns ABI types only when every name maps to exactly one type.
+fn unambiguous_sample_params<'a>(
+    params: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Vec<(String, DynSolValue)> {
+    let mut types: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (name, ty) in params {
+        types.entry(name).or_default().insert(ty);
+    }
+    types
+        .into_iter()
+        .filter_map(|(name, tys)| {
+            if tys.len() != 1 {
+                return None;
+            }
+            let ty = tys.into_iter().next()?;
+            sample_value(ty).map(|value| (name.to_string(), value))
+        })
+        .collect()
+}
+
+// Numeric 1 keeps division/modulo paths type-valid without div-by-zero false rejections.
+fn sample_value(ty: &str) -> Option<DynSolValue> {
+    match ty {
+        "address" => Some(DynSolValue::Address(Address::ZERO)),
+        "bool" => Some(DynSolValue::Bool(true)),
+        "string" => Some(DynSolValue::String(String::new())),
+        "bytes" => Some(DynSolValue::Bytes(Vec::new())),
+        "uint" => Some(DynSolValue::Uint(U256::from(1), 256)),
+        "int" => Some(DynSolValue::Int(I256::try_from(1).unwrap(), 256)),
+        sized if !sized.contains('[') => {
+            let (base, size) = sized.split_at(sized.find(|c: char| c.is_ascii_digit())?);
+            let size: usize = size.parse().ok()?;
+            match base {
+                "bytes" if (1..=32).contains(&size) => {
+                    Some(DynSolValue::FixedBytes(B256::ZERO, size))
+                }
+                "uint" if size % 8 == 0 && (8..=256).contains(&size) => {
+                    Some(DynSolValue::Uint(U256::from(1), size))
+                }
+                "int" if size % 8 == 0 && (8..=256).contains(&size) => {
+                    Some(DynSolValue::Int(I256::try_from(1).unwrap(), size))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -250,7 +349,7 @@ mod tests {
         let validator = create_validator();
         let script = "tx.value > parse_bigint(100)";
         let analysis = validator.compiler.analyze_script(script).unwrap();
-        assert!(validator.validate_return_type(&analysis).is_ok());
+        assert!(validator.validate_return_type(&analysis, None).is_ok());
     }
 
     #[test]
@@ -258,9 +357,47 @@ mod tests {
         let validator = create_validator();
         let script = "tx.value"; // Not a boolean expression
         let analysis = validator.compiler.analyze_script(script).unwrap();
-        let result = validator.validate_return_type(&analysis);
+        let result = validator.validate_return_type(&analysis, None);
         assert!(result.is_err());
         assert!(matches!(result.err().unwrap(), RhaiScriptValidationError::InvalidReturnType(_)));
+    }
+
+    #[test]
+    fn test_validate_script_accepts_tx_arithmetic() {
+        let validator = create_validator();
+        let result =
+            validator.validate_script("tx.value % parse_bigint(2) == parse_bigint(0)", None);
+        assert!(result.is_ok(), "{:?}", result.err().map(|e| format!("{e:#}")));
+    }
+
+    #[test]
+    fn test_validate_script_accepts_fee_path_arithmetic() {
+        let validator = create_validator();
+        for path in ["tx.gas_price", "tx.max_fee_per_gas", "tx.max_priority_fee_per_gas"] {
+            let script = format!("{path} % parse_bigint(2) == parse_bigint(0)");
+            let result = validator.validate_script(&script, None);
+            assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
+        }
+    }
+
+    #[test]
+    fn test_validate_script_accepts_log_param_arithmetic() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(erc20_abi_json()).unwrap();
+        let result = validator
+            .validate_script("log.params.value * parse_bigint(2) > parse_bigint(0)", Some(&abi));
+        assert!(result.is_ok(), "{:?}", result.err().map(|e| format!("{e:#}")));
+    }
+
+    #[test]
+    fn test_validate_script_accepts_decoded_call_param_arithmetic() {
+        let validator = create_validator();
+        let abi = serde_json::from_str::<JsonAbi>(erc20_abi_json()).unwrap();
+        let result = validator.validate_script(
+            "decoded_call.params._value * parse_bigint(2) > parse_bigint(0)",
+            Some(&abi),
+        );
+        assert!(result.is_ok(), "{:?}", result.err().map(|e| format!("{e:#}")));
     }
 
     #[test]
@@ -268,7 +405,7 @@ mod tests {
         let validator = create_validator();
         let script = "log.address == address(\"0x0000000000000000000000000000000000000123\")";
         let analysis = validator.compiler.analyze_script(script).unwrap();
-        assert!(validator.validate_return_type(&analysis).is_ok());
+        assert!(validator.validate_return_type(&analysis, None).is_ok());
     }
 
     #[test]
@@ -276,7 +413,7 @@ mod tests {
         let validator = create_validator();
         let script = "log.address"; // Not a boolean expression
         let analysis = validator.compiler.analyze_script(script).unwrap();
-        let result = validator.validate_return_type(&analysis);
+        let result = validator.validate_return_type(&analysis, None);
         assert!(result.is_err());
         assert!(matches!(result.err().unwrap(), RhaiScriptValidationError::InvalidReturnType(_)));
     }
@@ -286,7 +423,7 @@ mod tests {
         let validator = create_validator();
         let script = "decoded_call.name == \"transfer\"";
         let analysis = validator.compiler.analyze_script(script).unwrap();
-        assert!(validator.validate_return_type(&analysis).is_ok());
+        assert!(validator.validate_return_type(&analysis, None).is_ok());
     }
 
     #[test]
@@ -294,7 +431,7 @@ mod tests {
         let validator = create_validator();
         let script = "decoded_call.name"; // Not a boolean expression
         let analysis = validator.compiler.analyze_script(script).unwrap();
-        let result = validator.validate_return_type(&analysis);
+        let result = validator.validate_return_type(&analysis, None);
         assert!(result.is_err());
         assert!(matches!(result.err().unwrap(), RhaiScriptValidationError::InvalidReturnType(_)));
     }
@@ -793,9 +930,12 @@ mod tests {
             r#"let a = tx.from; a == "0x1""#,
             r#"log.name == "Transfer""#,
         ] {
-            let result = validator.validate_script(script, None);
+            let analysis = validator.compiler.analyze_script(script).unwrap();
+            let result = validator.validate_operand_types(&analysis, None);
             assert!(result.is_ok(), "{script} => {:?}", result.err().map(|e| format!("{e:#}")));
         }
+        let err = validator.validate_script(r#"let a = "0x1"; tx.from == a"#, None).unwrap_err();
+        assert!(matches!(err, RhaiScriptValidationError::RhaiEvaluationError(_)), "{err:#}");
     }
 
     #[test]

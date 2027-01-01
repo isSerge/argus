@@ -455,6 +455,38 @@ mod tests {
     }
 
     #[test]
+    fn test_organize_assets_allows_arithmetic_on_typed_paths() {
+        let address = address!("0000000000000000000000000000000000000001");
+        let (compiler, abi_service) = setup();
+        abi_service.link_abi(address, "erc20").unwrap();
+
+        let monitors = vec![
+            MonitorBuilder::new()
+                .id(1)
+                .filter_script("tx.value % parse_bigint(2) == parse_bigint(0)")
+                .build(),
+            MonitorBuilder::new()
+                .id(2)
+                .filter_script("log.params.value * parse_bigint(2) > parse_bigint(0)")
+                .abi_name("erc20")
+                .address(address.to_string().as_str())
+                .build(),
+            MonitorBuilder::new()
+                .id(3)
+                .filter_script("decoded_call.params._value * parse_bigint(2) > parse_bigint(0)")
+                .abi_name("erc20")
+                .build(),
+        ];
+
+        let snapshot = MonitorManager::new(monitors, compiler, abi_service).load();
+
+        assert!(snapshot.skipped.is_empty(), "{:?}", snapshot.skipped);
+        assert!(snapshot.monitors_by_id.contains_key(&1));
+        assert!(snapshot.monitors_by_id.contains_key(&2));
+        assert!(snapshot.monitors_by_id.contains_key(&3));
+    }
+
+    #[test]
     fn test_organize_assets_resolves_linked_address_abi() {
         let (compiler, abi_service) = setup();
         let contract = address!("0000000000000000000000000000000000000001");

@@ -76,8 +76,8 @@ pub struct MonitorAssetState {
     /// logs).
     pub log_aware_monitors: Vec<i64>,
 
-    /// IDs of `Active` monitors dropped from this snapshot because their
-    /// scripts failed to compile.
+    /// Monitors skipped because their scripts failed compilation or
+    /// validation.
     pub skipped: Vec<i64>,
 
     /// An optimized, fast-lookup registry for the BlockProcessor.

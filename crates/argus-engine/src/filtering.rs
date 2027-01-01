@@ -588,7 +588,7 @@ impl RhaiFilteringEngine {
             monitor_id = monitor.id,
             monitor_name = %monitor.name,
             error = %format!("{error:#}"),
-            "Monitor script evaluation failed; monitor skipped for this item"
+            "Monitor script evaluation failed; skipping this evaluation"
         );
     }
 

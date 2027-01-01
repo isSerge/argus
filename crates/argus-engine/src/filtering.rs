@@ -1029,9 +1029,16 @@ mod tests {
         let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
         abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
 
+        let healthy_before = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer""#)
+            .actions(vec!["log_action_before".to_string()])
+            .build();
         // The alias bypasses admission checks so evaluation reaches the runtime error.
         let bad_monitor = MonitorBuilder::new()
-            .id(1)
+            .id(2)
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
             .filter_script(
@@ -1039,21 +1046,26 @@ mod tests {
             )
             .actions(vec!["bad_action".to_string()])
             .build();
-        let healthy_log_monitor = MonitorBuilder::new()
-            .id(2)
+        let healthy_after = MonitorBuilder::new()
+            .id(3)
             .address(&CONTRACT_ADDRESS.to_checksum(None))
             .abi_name("erc20")
             .filter_script(r#"log.name == "Transfer""#)
-            .actions(vec!["log_action".to_string()])
+            .actions(vec!["log_action_after".to_string()])
             .build();
         let healthy_tx_monitor = MonitorBuilder::new()
-            .id(3)
+            .id(4)
             .filter_script(r#"tx.value > parse_bigint("100")"#)
             .actions(vec!["tx_action".to_string()])
             .build();
-        let engine = setup_engine_with_monitors(
-            vec![bad_monitor, healthy_log_monitor, healthy_tx_monitor],
+
+        let (engine, monitor_manager) = setup_engine_and_manager_with_monitors(
+            vec![healthy_before, bad_monitor, healthy_after, healthy_tx_monitor],
             abi_service,
+        );
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "aliased invalid operands must pass admission and fail at runtime instead"
         );
 
         let tx = TransactionBuilder::new().value(U256::from(150)).build();
@@ -1070,7 +1082,49 @@ mod tests {
             engine.evaluate_item(&item).expect("script runtime errors are isolated per monitor");
         let mut ids: Vec<i64> = matches.iter().map(|m| m.monitor_id).collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec![2, 3]);
+        assert_eq!(ids, vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn test_eval_ast_bool_secure_produces_real_operand_mismatch_errors() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+        let engine = setup_engine_with_monitors(vec![], abi_service.clone());
+
+        let amount_data = U256::from(1500).abi_encode().into();
+        let (_, log) = create_test_log_and_tx_with_topics(
+            CONTRACT_ADDRESS,
+            vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC],
+            amount_data,
+        );
+        let decoded_log = abi_service.decode_log(&log.0).expect("ERC20 Transfer log decodes");
+        let bigint_ast =
+            engine.engine.compile(r#"let threshold = 1000; log.params.value > threshold"#).unwrap();
+        let mut scope = Scope::new();
+        scope.push("log", LogProxy(Some(Arc::new(decoded_log))));
+
+        match engine.eval_ast_bool_secure(&bigint_ast, &mut scope) {
+            Err(RhaiError::RuntimeError(e)) => {
+                let rendered = format!("{e:#}");
+                assert!(rendered.contains("Cannot compare BigInt with int"), "{rendered}");
+                assert!(rendered.contains("parse_bigint"), "{rendered}");
+            }
+            other => panic!("expected real BigInt/int runtime error, got {other:?}"),
+        }
+
+        let tx = TransactionBuilder::new().build();
+        let address_ast = engine.engine.compile(r#"let raw = "0x456"; tx.from == raw"#).unwrap();
+        let mut scope = Scope::new();
+        scope.push_constant("tx", build_transaction_map(&tx, None));
+
+        match engine.eval_ast_bool_secure(&address_ast, &mut scope) {
+            Err(RhaiError::RuntimeError(e)) => {
+                let rendered = format!("{e:#}");
+                assert!(rendered.contains("Cannot compare Address with string"), "{rendered}");
+                assert!(rendered.contains(r#"address("0x...")"#), "{rendered}");
+            }
+            other => panic!("expected real Address/string runtime error, got {other:?}"),
+        }
     }
 
     #[test]

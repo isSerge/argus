@@ -215,6 +215,8 @@ struct EvaluationContext<'a> {
     matches: Vec<MonitorMatch>,
     /// IDs of monitors that already produced a match in the log-aware pass.
     matched_monitor_ids: HashSet<i64>,
+    /// Monitor ids that timed out earlier in this item; not evaluated again within it.
+    timed_out_monitor_ids: HashSet<i64>,
     /// Lazily populated decoded calldata result. `None` means not yet
     /// attempted; `Some(None)` means decoding was attempted but failed
     /// (e.g. unknown selector).
@@ -245,6 +247,7 @@ impl<'a> EvaluationContext<'a> {
             tx_details_cache: None,
             matches: Vec::new(),
             matched_monitor_ids: HashSet::new(),
+            timed_out_monitor_ids: HashSet::new(),
             decoded_call_cache: None,
             decoded_call_json_cache: None,
             decoded_logs_cache: HashMap::new(),
@@ -359,6 +362,14 @@ impl<'a> EvaluationContext<'a> {
     fn mark_as_matched(&mut self, monitor_id: i64) {
         self.matched_monitor_ids.insert(monitor_id);
     }
+
+    fn has_timed_out(&self, monitor_id: i64) -> bool {
+        self.timed_out_monitor_ids.contains(&monitor_id)
+    }
+
+    fn mark_as_timed_out(&mut self, monitor_id: i64) {
+        self.timed_out_monitor_ids.insert(monitor_id);
+    }
 }
 
 impl RhaiFilteringEngine {
@@ -392,7 +403,8 @@ impl RhaiFilteringEngine {
     ///    [`create_log_matches`](Self::create_log_matches) and marks the
     ///    monitor to prevent re-evaluation in the tx-only pass.
     /// 4. Evaluation failures (`RuntimeError`, `ExecutionTimeout`) are
-    ///    isolated per monitor via [`Self::eval_isolated`].
+    ///    isolated per monitor via [`Self::eval_isolated`]; once a monitor
+    ///    times out, its remaining logs in this item are skipped.
     ///
     /// A monitor can match **multiple logs** in one transaction (e.g. a global
     /// ERC20 monitor matching all Transfer events). Each matching log produces
@@ -416,6 +428,11 @@ impl RhaiFilteringEngine {
             let mut base_len = 0;
 
             for raw_log in &context.item.logs {
+                // Once this monitor timed out in this item, its remaining logs are skipped.
+                if context.has_timed_out(cm.monitor.id) {
+                    break;
+                }
+
                 // 1. O(1) Pre-Filter
                 if !filter_names.is_empty() {
                     match self.abi_service.peek_event_name(&raw_log.0) {
@@ -445,7 +462,10 @@ impl RhaiFilteringEngine {
                 // 4. Push and Rewind
                 scope.push("log", LogProxy(Some(decoded_log.clone())));
 
-                if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len)?.unwrap_or(false) {
+                if self
+                    .eval_isolated(&cm.monitor, ast, &mut scope, base_len, context)?
+                    .unwrap_or(false)
+                {
                     self.create_log_matches(context, &cm.monitor, &decoded_log);
                 }
             }
@@ -465,6 +485,8 @@ impl RhaiFilteringEngine {
     /// `tx.value > 100 || log.name == "Transfer"`):
     ///
     /// - If the monitor matched a log → skip (already recorded in pass 1).
+    /// - If the monitor timed out in pass 1 → skip (recorded in
+    ///   [`EvaluationContext`]).
     /// - If no logs matched but the tx condition is true → create
     ///   `TransactionMatch`.
     /// - If both conditions were true → only the `LogMatch` from pass 1 is
@@ -486,7 +508,7 @@ impl RhaiFilteringEngine {
         let base_len = scope.len();
 
         for cm in monitors {
-            if context.has_matched(cm.monitor.id) {
+            if context.has_matched(cm.monitor.id) || context.has_timed_out(cm.monitor.id) {
                 continue;
             }
 
@@ -498,7 +520,8 @@ impl RhaiFilteringEngine {
             scope.push("log", LogProxy(None));
             scope.push("decoded_call", CallProxy(decoded_call));
 
-            if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len)?.unwrap_or(false) {
+            if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len, context)?.unwrap_or(false)
+            {
                 self.create_tx_matches(context, &cm.monitor);
             }
         }
@@ -557,16 +580,15 @@ impl RhaiFilteringEngine {
         }
     }
 
-    /// Evaluates one monitor's AST with per-monitor error isolation:
-    /// returns `Ok(None)` for isolated `RuntimeError`/`ExecutionTimeout`
-    /// while propagating other errors. Always rewinds the scope to
-    /// `base_len` before classification.
+    /// Isolates `RuntimeError`/`ExecutionTimeout` as `Ok(None)` (timeout is
+    /// recorded per item) and propagates other errors; always rewinds the scope.
     fn eval_isolated(
         &self,
         monitor: &Monitor,
         ast: &AST,
         scope: &mut Scope<'_>,
         base_len: usize,
+        context: &mut EvaluationContext<'_>,
     ) -> Result<Option<bool>, RhaiError> {
         let eval_result = self.eval_ast_bool_secure(ast, scope);
         // Rewind instantly removes `log` from the scope without dropping the `tx` map
@@ -575,6 +597,9 @@ impl RhaiFilteringEngine {
         match eval_result {
             Ok(is_match) => Ok(Some(is_match)),
             Err(err @ (RhaiError::RuntimeError(_) | RhaiError::ExecutionTimeout { .. })) => {
+                if matches!(&err, RhaiError::ExecutionTimeout { .. }) {
+                    context.mark_as_timed_out(monitor.id);
+                }
                 Self::log_evaluation_error(monitor, &err);
                 Ok(None)
             }
@@ -913,6 +938,73 @@ mod tests {
             monitor_manager.load().skipped.is_empty(),
             "the spinning monitor must reach evaluation, not admission skip"
         );
+    }
+
+    #[test]
+    fn test_evaluate_item_execution_timeout_skips_remaining_logs_in_item() {
+        let abi_service = create_test_abi_service(&[("erc20", erc20_abi_json())]);
+        abi_service.link_abi(CONTRACT_ADDRESS, "erc20").unwrap();
+
+        let healthy = MonitorBuilder::new()
+            .id(1)
+            .address(&CONTRACT_ADDRESS.to_checksum(None))
+            .abi_name("erc20")
+            .filter_script(r#"log.name == "Transfer""#)
+            .actions(vec!["log_action".to_string()])
+            .build();
+        // tx.value keeps it dormant at admission and log.name makes it log-aware.
+        let spinning = MonitorBuilder::new()
+            .id(2)
+            .filter_script(
+                "let x = 0; while tx.value > parse_bigint(0) { x += 1; } log.name == \"Transfer\" && x < 0",
+            )
+            .actions(vec!["spin_action".to_string()])
+            .build();
+
+        // Unlimited operations: the wall-clock deadline is the only bound.
+        let timeout = Duration::from_millis(100);
+        let config =
+            RhaiConfig { max_operations: 0, execution_timeout: timeout, ..RhaiConfig::default() };
+        let compiler = Arc::new(RhaiCompiler::new(config.clone()));
+        let monitor_manager =
+            Arc::new(MonitorManager::new(vec![healthy, spinning], compiler, abi_service.clone()));
+        let engine = RhaiFilteringEngine::new(abi_service, config, Arc::clone(&monitor_manager));
+        assert!(
+            monitor_manager.load().skipped.is_empty(),
+            "the spinner must pass admission so it really reaches evaluation"
+        );
+
+        let tx = TransactionBuilder::new().value(U256::from(150)).build();
+        let logs: Vec<Log> = (0..4)
+            .map(|i| {
+                LogBuilder::new()
+                    .log_index(i)
+                    .address(CONTRACT_ADDRESS)
+                    .topics(vec![TRANSFER_EVENT_TOPIC, FROM_TOPIC, TO_TOPIC])
+                    .data(U256::from(1000).abi_encode().into())
+                    .build()
+            })
+            .collect();
+        let item = CorrelatedBlockItem::new(tx, logs, None);
+
+        let start = Instant::now();
+        let matches =
+            engine.evaluate_item(&item).expect("execution timeout is isolated per monitor");
+        let elapsed = start.elapsed();
+
+        assert!(matches.iter().all(|m| m.monitor_id != 2), "spinner must not produce matches");
+        let mut log_indexes: Vec<u64> = matches
+            .iter()
+            .filter_map(|m| match &m.match_data {
+                MatchData::Log { log_details, .. } => Some(log_details.log_index),
+                _ => None,
+            })
+            .collect();
+        log_indexes.sort_unstable();
+        assert_eq!(log_indexes, vec![0, 1, 2, 3], "all healthy log matches must survive");
+
+        assert!(elapsed >= timeout, "spinner must actually reach evaluation: {elapsed:?}");
+        assert!(elapsed < timeout * 3, "expected one timeout, took {elapsed:?}");
     }
 
     #[test]

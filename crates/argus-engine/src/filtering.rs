@@ -98,7 +98,6 @@ use argus_core::{
 };
 use argus_monitor::{ClassifiedMonitor, MonitorCapabilities, MonitorManager};
 use argus_rhai::{
-    RhaiCompilerError,
     conversions::build_transaction_map,
     create_engine, is_execution_timeout_error,
     proxies::{CallProxy, LogProxy},
@@ -112,14 +111,8 @@ use rhai::{AST, Engine, EvalAltResult, Map, Scope};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-/// Errors that can occur during Rhai script compilation or runtime execution.
 #[derive(Debug, Error)]
 pub enum RhaiError {
-    /// The script could not be compiled (syntax error, unknown identifier,
-    /// etc.).
-    #[error("Script compilation failed: {0}")]
-    CompilationError(#[from] RhaiCompilerError),
-
     /// The script produced a runtime error during evaluation.
     #[error("Script runtime error: {0}")]
     RuntimeError(Box<EvalAltResult>),
@@ -463,7 +456,7 @@ impl RhaiFilteringEngine {
                 scope.push("log", LogProxy(Some(decoded_log.clone())));
 
                 if self
-                    .eval_isolated(&cm.monitor, ast, &mut scope, base_len, context)?
+                    .eval_isolated(&cm.monitor, ast, &mut scope, base_len, context)
                     .unwrap_or(false)
                 {
                     self.create_log_matches(context, &cm.monitor, &decoded_log);
@@ -520,7 +513,7 @@ impl RhaiFilteringEngine {
             scope.push("log", LogProxy(None));
             scope.push("decoded_call", CallProxy(decoded_call));
 
-            if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len, context)?.unwrap_or(false)
+            if self.eval_isolated(&cm.monitor, ast, &mut scope, base_len, context).unwrap_or(false)
             {
                 self.create_tx_matches(context, &cm.monitor);
             }
@@ -580,8 +573,8 @@ impl RhaiFilteringEngine {
         }
     }
 
-    /// Isolates `RuntimeError`/`ExecutionTimeout` as `Ok(None)` (timeout is
-    /// recorded per item) and propagates other errors; always rewinds the scope.
+    /// Keeps evaluation failures non-fatal: both failure kinds yield `None`,
+    /// and the scope is always rewound to `base_len` before classification.
     fn eval_isolated(
         &self,
         monitor: &Monitor,
@@ -589,21 +582,20 @@ impl RhaiFilteringEngine {
         scope: &mut Scope<'_>,
         base_len: usize,
         context: &mut EvaluationContext<'_>,
-    ) -> Result<Option<bool>, RhaiError> {
+    ) -> Option<bool> {
         let eval_result = self.eval_ast_bool_secure(ast, scope);
         // Rewind removes per-evaluation variables pushed after base_len (log, plus decoded_call in pass 2) without dropping tx.
         scope.rewind(base_len);
 
         match eval_result {
-            Ok(is_match) => Ok(Some(is_match)),
+            Ok(is_match) => Some(is_match),
             Err(err @ (RhaiError::RuntimeError(_) | RhaiError::ExecutionTimeout { .. })) => {
                 if matches!(&err, RhaiError::ExecutionTimeout { .. }) {
                     context.mark_as_timed_out(monitor.id);
                 }
                 Self::log_evaluation_error(monitor, &err);
-                Ok(None)
+                None
             }
-            Err(err) => Err(err),
         }
     }
 

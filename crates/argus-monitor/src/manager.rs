@@ -170,7 +170,7 @@ impl MonitorManager {
                             tracing::error!(
                                 monitor_id = monitor.id,
                                 monitor_name = %monitor.name,
-                                %error,
+                                error = %format!("{error:#}"),
                                 "Monitor skipped: script validation failed"
                             );
                             None
@@ -182,7 +182,7 @@ impl MonitorManager {
                     tracing::error!(
                         monitor_id = monitor.id,
                         monitor_name = %monitor.name,
-                        %error,
+                        error = %format!("{error:#}"),
                         "Monitor skipped: script compilation failed"
                     );
                     None
